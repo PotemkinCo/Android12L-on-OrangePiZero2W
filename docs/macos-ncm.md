@@ -1,16 +1,27 @@
 # Experimental macOS CDC-NCM boot overlay
 
-The `macOS NCM boot artifact` GitHub Actions workflow builds Linux 5.4.125
+The `Linux and macOS USB runtime` GitHub Actions workflow builds Linux 5.4.125
 with the v0.1.0 source patch, Android Clang r416183b1/12.0.7, and a separate
 NCM patch. Kernel compilation runs entirely in Actions. Run it from the Actions
-page with **Run workflow**, or push the `macos-cdc-ncm` branch. Action revisions,
+page with **Run workflow**. It also runs automatically on every push to `main`
+and the listed development branches. Action revisions,
 release inputs and upstream source hashes are pinned; compiler files are checked
 against upstream Git blob IDs. Build timestamps and archive metadata are fixed.
 Packaged payload checks and host CLI smoke checks run on macOS 15 and Linux
 runners, without USB access. The Ubuntu runner and apt packages are not a hermetic toolchain snapshot, so
 bit-for-bit reproducibility across future runner updates is not claimed.
 
-Download `android12l-macos-ncm-boot` from a successful run. It contains a tarball,
+Download `android12l-usb-linux-macos` for a complete runtime: extract its ZIP,
+verify `SHA256SUMS`, then extract `android12l-usb-ncm.tar.gz`. It includes the
+unchanged pristine v0.1.0 Android disk and native tools for Linux x86_64,
+macOS Intel and macOS Apple Silicon. Python 3.10+ and ADB are still host
+prerequisites; a compiler, Homebrew libusb and libfdt are unnecessary for these
+bundled tools. Their non-system libraries are linked statically, with source,
+licenses and rebuild/relink instructions included. The full archive has its
+own checksums and manifest; CI verifies every file, the original disk hash and
+the launcher on all three host platforms without USB access.
+
+Download `android12l-macos-ncm-boot` for the smaller overlay. It contains a tarball,
 its SHA256SUMS and the generated userspace-manifest.json. The tarball has its own
 SHA256SUMS for every packaged file. This is a **boot overlay**, without an Android
 disk. The H616 FIFO correction below passed a complete macOS 15 hardware
@@ -48,8 +59,8 @@ adb -s 192.168.246.2:5555 shell getprop sys.boot_completed
 python3 tools/stop-android-usb.py
 ```
 
-The existing native FEL/libusb host setup is still required (see host-setup.md
-in the runtime). These commands require neither sudo nor SIP changes on macOS.
+The overlay also includes native FEL/libusb tools (see host-setup.md in the
+runtime). These commands require neither sudo nor SIP changes on macOS.
 No host network, power, firewall or default-route settings are modified.
 The existing board's FEL setup must not be reapplied just to try NCM.
 
