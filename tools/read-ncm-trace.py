@@ -16,7 +16,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-from ncm_trace import BASE, SIZE, decode, configuration
+from ncm_trace import BASE, SIZE, decode, configuration, negotiation, correlate
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -123,6 +123,7 @@ def main():
     parser.add_argument('--fel', action='store_true', help='read DRAM via native FEL instead of live EP0')
     parser.add_argument('--initialize-ram', action='store_true', help='FEL only: run existing SPL before reading; may affect retention')
     parser.add_argument('--input', type=Path, help='decode an existing raw trace without device access')
+    parser.add_argument('--host-usb-events', type=Path, help='correlate externally captured host interrupt-IN JSON events with the valid RAM records')
     parser.add_argument('--output', type=Path, default=ROOT / 'logs/ncm-trace.json')
     args = parser.parse_args()
     if args.probe_backend:
@@ -142,7 +143,10 @@ def main():
     if descriptors:
         args.output.with_suffix('.descriptors.bin').write_bytes(descriptors)
         result['configuration_descriptor_hex'] = descriptors.hex()
-        result['configuration'] = configuration(descriptors)
+        result['configuration'] = configuration(descriptors, speed=metadata.get('usb_speed'))
+    result['negotiation'] = negotiation(result)
+    if args.host_usb_events:
+        result['host_correlation'] = correlate(result, json.loads(args.host_usb_events.read_text()))
     result['backend'] = metadata
     result['channel'] = 'file' if args.input else 'fel' if args.fel else 'vendor-ep0'
     result['host_interrupt_receipt_verified'] = False

@@ -57,8 +57,10 @@ def connect(host, port, wait, source_address):
 
 def serve(image, host, port, wait=0, source_address=None, progress_seconds=0, trace_requests=0):
     fd = os.open(image, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
+    locked = False
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        locked = True
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_size < 512 or info.st_size % 512:
             raise ValueError("Image must be an existing regular file with a nonzero, sector-aligned size")
@@ -125,7 +127,8 @@ def serve(image, host, port, wait=0, source_address=None, progress_seconds=0, tr
                 print(json.dumps({"status": "closed", "counts": dict(counts)}), flush=True)
     finally:
         try:
-            os.fsync(fd)
+            if locked:
+                os.fsync(fd)
         finally:
             os.close(fd)
 

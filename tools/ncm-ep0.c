@@ -66,7 +66,7 @@ int main(int argc, char **argv)
     if (code) { failure("Opening 1f3a:efeb (permissions/exclusive driver access may prevent EP0)", code); goto done; }
     /* Descriptor reads do not select configuration or change alternate settings. */
     int size = libusb_control_transfer(handle, 0x80, 6, 0x0200, 0, descriptor, sizeof(descriptor), 1000);
-    if (size < 0) { failure("Reading NCM configuration descriptor", size); goto done; }
+    if (size < 9) { failure("Reading NCM configuration descriptor", size < 0 ? size : LIBUSB_ERROR_IO); goto done; }
     code = libusb_control_transfer(handle, 0x80, 8, 0, 0, &selected, 1, 1000);
     if (code != 1) selected = 0;
     unsigned char alt;
