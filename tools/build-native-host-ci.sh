@@ -17,7 +17,7 @@ if hashlib.sha256(Path(sys.argv[1]).read_bytes()).hexdigest() != 'f200e5ebd7afd2
     raise SystemExit('dtc source checksum mismatch')
 PY
 tar xzf "$task_output/dtc-1.7.2.tar.gz" --strip-components=1 -C "$task_dtc"
-make -C "$task_dtc" NO_PYTHON=1 NO_YAML=1 libfdt/libfdt.a
+make -C "$task_dtc" NO_PYTHON=1 NO_YAML=1 'WARNINGS=-Wall -Wextra' libfdt/libfdt.a
 export PKG_CONFIG_PATH="$task_prefix/lib/pkgconfig"
 task_usb_cflags=$(pkg-config --cflags libusb-1.0)
 task_usb_libs=$(pkg-config --libs --static libusb-1.0)
@@ -41,7 +41,7 @@ libusb-1.0.29.tar.bz2, libusb-COPYING and libusb-1.0.a are included (LGPL-2.1-or
 dtc-1.7.2.tar.gz contains libfdt sources/licenses; libfdt.a is included.
 To replace libusb, extract its source, configure --disable-shared --enable-static
 --disable-udev --prefix=/your/prefix, then make and make install.
-Extract dtc and run make NO_PYTHON=1 NO_YAML=1 libfdt/libfdt.a.
+Extract dtc and run make NO_PYTHON=1 NO_YAML=1 'WARNINGS=-Wall -Wextra' libfdt/libfdt.a.
 Set PKG_CONFIG_PATH=/your/prefix/lib/pkgconfig. In ../../sunxi-tools-source run:
 make -B LIBUSB_CFLAGS="$(pkg-config --cflags libusb-1.0)" LIBUSB_LIBS="$(pkg-config --libs --static libusb-1.0)" LIBFDT_CFLAGS=-I/path/to/dtc/libfdt LIBFDT_LIBS=/path/to/dtc/libfdt/libfdt.a ZLIB_CFLAGS= ZLIB_LIBS=-lz sunxi-fel
 For each of catch-fel and read-spi-usb, in ../.. run:
