@@ -51,3 +51,50 @@ jobs:
                   print('MATCHING STRINGS', '\n'.join(row for row in result.stdout.splitlines() if any(k in row.lower() for k in ['notification','link status','connection speed','interrupt','networkconnection','speedchange']))[:16000], flush=True)
           print('BUNDLES FOUND', len(bundles), flush=True)
           PY
+      - name: Inspect NCM entry in installed kernel collection
+        shell: bash
+        run: |
+          python3 - <<'PYCODE'
+          import struct, subprocess
+          from pathlib import Path
+          for name in ['BootKernelExtensions.kc', 'SystemKernelExtensions.kc', 'AuxiliaryKernelExtensions.kc']:
+              path = Path('/System/Library/KernelCollections') / name
+              if not path.is_file():
+                  continue
+              try:
+                  blob = path.read_bytes()
+              except OSError as error:
+                  print('UNAVAILABLE', path, str(error)); continue
+              print('COLLECTION', path, len(blob), blob[:16].hex())
+              if blob[:4] != bytes.fromhex('cffaedfe'):
+                  continue
+              count = struct.unpack_from('<I', blob, 16)[0]
+              off = 32
+              for _ in range(count):
+                  cmd, size = struct.unpack_from('<II', blob, off)
+                  if cmd == 0x80000035:
+                      vmaddr, fileoff, stringoff = struct.unpack_from('<QQI', blob, off + 8)
+                      identifier = blob[off + stringoff:off + size].split(b'\0')[0].decode(errors='replace')
+                      if 'ncm' in identifier.lower():
+                          print('ENTRY', identifier, hex(vmaddr), hex(fileoff), blob[fileoff:fileoff+4].hex())
+                          ncmds = struct.unpack_from('<I', blob, fileoff + 16)[0]
+                          pos = fileoff + 32
+                          for i in range(ncmds):
+                              code, length = struct.unpack_from('<II', blob, pos)
+                              if code == 2:
+                                  symoff, nsyms, stroff, strsize = struct.unpack_from('<4I', blob, pos + 8)
+                                  print('SYMTAB', symoff, nsyms, stroff, strsize)
+                                  for j in range(nsyms):
+                                      at, typ, sect, desc, value = struct.unpack_from('<IBBHQ', blob, symoff + j * 16)
+                                      if at >= strsize:
+                                          continue
+                                      symbol = blob[stroff + at:stroff + strsize].split(b'\0')[0].decode(errors='replace')
+                                      if any(k in symbol.lower() for k in ['notification', 'interrupt', 'readcomplete', 'linkstatus', 'ncmcontrol']):
+                                          print('SYMBOL', hex(value), symbol)
+                              if code == 0x19:
+                                  segment = blob[pos+8:pos+24].split(b'\0')[0].decode(errors='replace')
+                                  values = struct.unpack_from('<4Q', blob, pos + 24)
+                                  print('SEGMENT', segment, [hex(v) for v in values])
+                              pos += length
+                  off += size
+          PYCODE
