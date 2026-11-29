@@ -41,6 +41,10 @@ if image[56:60] != b'ARM\x64' or struct.unpack_from('<Q', image, 8)[0] != 0x8000
     raise ValueError('Unexpected ARM64 Image header or text offset')
 symbols = {p[2]: int(p[0], 16) for row in (OUT / 'System.map').read_text().splitlines()
            if len(p := row.split()) == 3}
+notification_descriptors = None
+if args.ncm:
+    from ncm_packet_framing import descriptors
+    notification_descriptors = descriptors(image, symbols)
 start, end = (symbols[k] - symbols['_text'] for k in ['__initcall_start', '__initcall_end'])
 if not 0 <= start < end <= len(image) or (end - start) % 8:
     raise ValueError('Invalid initcall table')
@@ -72,6 +76,7 @@ receipt = {'compiler': 'Android Clang/LLD 12.0.7 r416183b1',
            'source_commit': '3a4a29414d558664847202f4d8919b8ab8bcf4a8',
            'source_patch_sha256': patch_sha256,
            'ncm_patch_sha256': hashlib.sha256((ROOT / 'src/kernel-ncm.patch').read_bytes()).hexdigest() if args.ncm else None,
+           'notification_descriptors': notification_descriptors,
            'initcall_count': len(pointers), 'named_cfi_stubs': len(stubs),
            'status': 'build and layout checks passed; hardware verification pending',
            'files': {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()

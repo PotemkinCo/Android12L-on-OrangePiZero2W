@@ -2,7 +2,7 @@ name: macOS NCM boot artifact
 on:
   workflow_dispatch:
   push:
-    branches: [macos-cdc-ncm, fix/ncm-link-activation, fix/ncm-host-diagnostics]
+    branches: [macos-cdc-ncm, fix/ncm-link-activation, fix/ncm-host-diagnostics, fix/ncm-short-notifications]
 permissions:
   contents: read
 jobs:

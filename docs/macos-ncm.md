@@ -75,6 +75,54 @@ reverse NBD on port 5555, 512 MiB logical zram, 300-second watchdog guard and
 120-second disk-attach recovery. The watchdog-safe RAM bootloader is regenerated
 by the existing helper without changing executable images or SPI.
 
+## Post-PR #3 notification framing candidate
+
+The reported macOS 15.7.3 test passed live EP0 capture (128 valid records, no
+rejections), software FEL recovery and detached-server stop with a released lock
+and clean checkpoints. The live sequence supplied for records 27–116 shows:
+
+| Event | Device monotonic time (s) |
+|---|---:|
+| Data alt 1 | 3.372683 |
+| Netdev open | 3.372709 |
+| SPEED_CHANGE loaded / completed | 3.372952 / 3.401247 |
+| Connected=1 loaded / completed | 3.401268 / 3.433248 |
+
+Those valid records establish the device-side order and roughly 32 ms polling
+cadence. They do not show what completed host read buffers contained. Packet
+ACK/FIFO completion and host read completion are different boundaries.
+
+The previous endpoint's wMaxPacketSize was 16. A 16-byte SPEED_CHANGE exactly
+fills that packet; for a host read buffer larger than 16, the following 8-byte
+NETWORK_CONNECTION can terminate the same interrupt transfer, yielding 24 bytes.
+A host parser expecting one CDC notification per completed read may then fail to
+handle the connection notification. This is a testable explanation, not a proven
+observation about AppleUSBNCMControl on the user's Mac.
+
+This candidate changes only the NCM notification endpoint maximum packet size
+to 32 (FS/HS/SS and the SS companion). Notification payloads remain 16 and 8 bytes,
+so each is now a short packet and terminates the host transfer independently.
+USB interrupt-transfer completion rules are specified in USB 2.0 section 5.7.3;
+see the [USB 2.0 specification](https://www.usb.org/document-library/usb-20-specification).
+Endpoint address 0x84, polling intervals, bulk endpoints, notification contents,
+link-state conditions, USB identity, boot/disk contracts and the passing PR #3
+host tools are retained. No static IP, carrier override or host change is used.
+
+CI tests the emitted packet lengths through the actual PIO C function and a
+USB transfer-completion model for host reads of 16/32/64/256 bytes. It reproduces
+the old 24-byte coalescing case for an oversized read and verifies separate
+16/8-byte transfers with MPS 32. Staging inspects the descriptor structures in
+the actual compiled ARM64 Image, including SS companion agreement, rather than
+trusting a source constant or manifest. The compiled values are recorded in the
+build receipt and userspace-manifest.json.
+
+The metadata-only macOS CI audit found AppleUSBNCMControl/Data and their CDC
+notification handler symbols on macOS 15.7.9. It did not determine the host
+interrupt read length or parser behavior on the user's 15.7.3 host. No Apple
+binary/disassembly is part of this artifact. The physical IOLinkStatus=3,
+automatic DHCP, Android/ADB, sustained TX and normal-stop/Linux gates remain
+pending until a hardware run of this candidate supplies the evidence.
+
 ## Interrupt-IN transport and notification sequencing
 
 The original vendor sunxi PIO code completed a request immediately after copying

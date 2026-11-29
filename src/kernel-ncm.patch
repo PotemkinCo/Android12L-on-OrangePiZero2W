@@ -21,7 +21,55 @@
  	atomic_t			notify_count;
  	bool				is_open;
  
-@@ -538,119 +543,96 @@
+@@ -143,6 +148,11 @@
+ 
+ #define NCM_STATUS_INTERVAL_MS		32
+ #define NCM_STATUS_BYTECOUNT		16	/* 8 byte header + data */
++/* Every notification is a short packet, including the 16-byte SPEED_CHANGE.
++ * A host interrupt read larger than 16 bytes must not merge SPEED_CHANGE with
++ * the following 8-byte NETWORK_CONNECTION into one completed transfer.
++ */
++#define NCM_NOTIFY_MAXPACKET		32
+ 
+ static struct usb_interface_assoc_descriptor ncm_iad_desc = {
+ 	.bLength =		sizeof ncm_iad_desc,
+@@ -249,7 +259,7 @@
+ 
+ 	.bEndpointAddress =	USB_DIR_IN,
+ 	.bmAttributes =		USB_ENDPOINT_XFER_INT,
+-	.wMaxPacketSize =	cpu_to_le16(NCM_STATUS_BYTECOUNT),
++	.wMaxPacketSize =	cpu_to_le16(NCM_NOTIFY_MAXPACKET),
+ 	.bInterval =		NCM_STATUS_INTERVAL_MS,
+ };
+ 
+@@ -294,7 +304,7 @@
+ 
+ 	.bEndpointAddress =	USB_DIR_IN,
+ 	.bmAttributes =		USB_ENDPOINT_XFER_INT,
+-	.wMaxPacketSize =	cpu_to_le16(NCM_STATUS_BYTECOUNT),
++	.wMaxPacketSize =	cpu_to_le16(NCM_NOTIFY_MAXPACKET),
+ 	.bInterval =		USB_MS_TO_HS_INTERVAL(NCM_STATUS_INTERVAL_MS),
+ };
+ static struct usb_endpoint_descriptor hs_ncm_in_desc = {
+@@ -341,7 +351,7 @@
+ 
+ 	.bEndpointAddress =	USB_DIR_IN,
+ 	.bmAttributes =		USB_ENDPOINT_XFER_INT,
+-	.wMaxPacketSize =	cpu_to_le16(NCM_STATUS_BYTECOUNT),
++	.wMaxPacketSize =	cpu_to_le16(NCM_NOTIFY_MAXPACKET),
+ 	.bInterval =		USB_MS_TO_HS_INTERVAL(NCM_STATUS_INTERVAL_MS)
+ };
+ 
+@@ -352,7 +362,7 @@
+ 	/* the following 3 values can be tweaked if necessary */
+ 	/* .bMaxBurst =		0, */
+ 	/* .bmAttributes =	0, */
+-	.wBytesPerInterval =	cpu_to_le16(NCM_STATUS_BYTECOUNT),
++	.wBytesPerInterval =	cpu_to_le16(NCM_NOTIFY_MAXPACKET),
+ };
+ 
+ static struct usb_endpoint_descriptor ss_ncm_in_desc = {
+@@ -538,119 +548,96 @@
  	ncm->port.fixed_in_len = NTB_DEFAULT_IN_SIZE;
  }
  
@@ -226,7 +274,7 @@
  }
  
  static void ncm_ep0out_complete(struct usb_ep *ep, struct usb_request *req)
-@@ -667,6 +649,7 @@
+@@ -667,6 +654,7 @@
  		goto invalid;
  	}
  
@@ -234,7 +282,7 @@
  	in_size = get_unaligned_le32(req->buf);
  	if (in_size < USB_CDC_NCM_NTB_MIN_IN_SIZE ||
  	    in_size > le32_to_cpu(ntb_parameters.dwNtbInMaxSize)) {
-@@ -693,6 +676,7 @@
+@@ -693,6 +681,7 @@
  	u16			w_value = le16_to_cpu(ctrl->wValue);
  	u16			w_length = le16_to_cpu(ctrl->wLength);
  
@@ -242,7 +290,7 @@
  	/*
  	 * composite driver infrastructure handles everything except
  	 * CDC class messages; interface activation uses set_alt().
-@@ -844,6 +828,7 @@
+@@ -844,6 +833,7 @@
  	ncm->ndp_sign = ncm->parser_opts->ndp_sign |
  		(ncm->is_crc ? NCM_NDP_HDR_CRC : 0);
  
@@ -250,7 +298,7 @@
  	/* respond with data transfer or status phase? */
  	if (value >= 0) {
  		DBG(cdev, "ncm req%02x.%02x v%04x i%04x l%d\n",
-@@ -867,13 +852,20 @@
+@@ -867,13 +857,20 @@
  {
  	struct f_ncm		*ncm = func_to_ncm(f);
  	struct usb_composite_dev *cdev = f->config->cdev;
@@ -272,7 +320,7 @@
  		usb_ep_disable(ncm->notify);
  
  		if (!(ncm->notify->desc)) {
-@@ -881,13 +873,23 @@
+@@ -881,13 +878,23 @@
  			if (config_ep_by_speed(cdev->gadget, f, ncm->notify))
  				goto fail;
  		}
@@ -297,7 +345,7 @@
  		if (ncm->port.in_ep->enabled) {
  			DBG(cdev, "reset ncm\n");
  			ncm->timer_stopping = true;
-@@ -925,15 +927,17 @@
+@@ -925,15 +932,17 @@
  			ncm->port.cdc_filter = DEFAULT_FILTER;
  			DBG(cdev, "activate ncm\n");
  			net = gether_connect(&ncm->port);
@@ -317,7 +365,7 @@
  	} else
  		goto fail;
  
-@@ -1354,6 +1358,15 @@
+@@ -1354,6 +1363,15 @@
  	struct f_ncm		*ncm = func_to_ncm(f);
  	struct usb_composite_dev *cdev = f->config->cdev;
  
@@ -333,7 +381,7 @@
  	DBG(cdev, "ncm deactivated\n");
  
  	if (ncm->port.in_ep->enabled) {
-@@ -1392,24 +1405,30 @@
+@@ -1392,24 +1410,30 @@
  {
  	struct f_ncm		*ncm = func_to_ncm(&geth->func);
  
@@ -368,7 +416,7 @@
  }
  
  /*-------------------------------------------------------------------------*/
-@@ -1676,6 +1695,11 @@
+@@ -1676,6 +1700,11 @@
  {
  	struct f_ncm *ncm = func_to_ncm(f);
  
@@ -380,7 +428,7 @@
  	DBG(c->cdev, "ncm unbind\n");
  
  	hrtimer_cancel(&ncm->task_timer);
-@@ -1721,6 +1745,7 @@
+@@ -1721,6 +1750,7 @@
  	ncm_string_defs[STRING_MAC_IDX].s = ncm->ethaddr;
  
  	spin_lock_init(&ncm->lock);
