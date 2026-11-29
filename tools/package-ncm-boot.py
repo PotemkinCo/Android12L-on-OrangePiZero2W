@@ -16,6 +16,25 @@ manifest_path = target / 'userspace-manifest.json'
 manifest = json.loads(manifest_path.read_text())
 if manifest.get('usb_gadget') != 'ncm':
     raise ValueError('Refusing to package a non-NCM payload')
+# Validate the generated text AND legacy U-Boot script, not metadata alone.
+import struct
+import zlib
+text = (target / 'boot-android-usb.txt').read_bytes()
+script = (target / 'boot-android-usb.scr').read_bytes()
+header = list(struct.unpack('>7I4B32s', script[:64]))
+header_crc = header[1]
+header[1] = 0
+if (header[0] != 0x27051956 or zlib.crc32(struct.pack('>7I4B32s', *header)) != header_crc
+        or header[3] != len(script) - 64 or zlib.crc32(script[64:]) != header[6]
+        or script[64:72] != struct.pack('>II', len(text), 0) or script[72:] != text):
+    raise ValueError('Generated U-Boot script length/CRC/text mismatch')
+params = text.decode().splitlines()[0].split()
+expected = ['g_ncm.idVendor=0x1f3a', 'g_ncm.idProduct=0xefeb',
+            'g_ncm.iProduct=OrangePi-Android-USB-NCM',
+            'g_ncm.dev_addr=02:1f:3a:00:00:02', 'g_ncm.host_addr=02:1f:3a:00:00:01',
+            'rdinit=/opi-init', 'opi_recovery', 'nbd.boot_platform=1']
+if any(params.count(value) != 1 for value in expected) or any(p.startswith('g_ether.') for p in params):
+    raise ValueError('Invalid generated NCM boot arguments')
 abi = json.loads((target / 'ncm-module-abi.json').read_text())
 if not abi['unchanged_disk_modules_compatible']:
     raise ValueError('Baseline disk compatibility was not checked')

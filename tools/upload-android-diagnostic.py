@@ -107,6 +107,14 @@ for attempt in range(1, 5):
         'writel', '0x030090b8', '0x16aa00b1',
         'writel', '0x030090b0', '0x14af', timeout=5)
     fel('-v', 'spl', 'prepared/bootloader/u-boot-watchdog-safe.bin', timeout=25)
+    # Preserve a prior warm-reset recorder before RAM probes/payload uploads.
+    # This is best effort: a cold reset or DRAM training can destroy retention.
+    if args.userspace:
+        manifest = json.loads((TARGET / 'userspace-manifest.json').read_text())
+        if manifest.get('usb_gadget') == 'ncm':
+            subprocess.run(['python3', str(ROOT / 'tools/read-ncm-trace.py'), '--fel',
+                            '--output', str(ROOT / f'logs/ncm-prior-boot-{time.time_ns()}.json')],
+                           cwd=ROOT, timeout=35, check=False)
     valid = check_ram_addressing(attempt)
     if valid:
         state = fel('writel', '0x030090b8', '0x16aa0000',

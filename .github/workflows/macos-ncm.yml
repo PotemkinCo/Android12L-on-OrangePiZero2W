@@ -2,7 +2,7 @@ name: macOS NCM boot artifact
 on:
   workflow_dispatch:
   push:
-    branches: [macos-cdc-ncm]
+    branches: [macos-cdc-ncm, fix/ncm-link-activation]
 permissions:
   contents: read
 jobs:
@@ -47,6 +47,8 @@ jobs:
           cp src/kernel-usbnet.config build/android-kernel-usbnet-out/.config
           cp src/android-usb-init prepared/android/arm64/android-usb-init
           python3 tools/fetch-android-clang12.py
+      - name: Exercise actual NCM and PIO functions with fake endpoints
+        run: python3 tests/run_ncm_kernel_harness.py
       - name: Build NCM kernel in Actions
         run: |
           bash tools/build-android-clang12.sh --ncm 2>&1 | tee logs/ncm-kernel-build.log
