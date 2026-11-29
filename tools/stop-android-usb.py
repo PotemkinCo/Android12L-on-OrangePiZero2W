@@ -57,7 +57,7 @@ def release_owned_server(state):
     if str(ROOT / 'tools/serve-usb-disk.py') not in command or '--instance-token ' + token not in command:
         raise RuntimeError('Disk-server PID no longer matches this launch; process left untouched')
     try:
-        os.kill(pid, signal.SIGINT)
+        os.kill(pid, signal.SIGTERM)
     except ProcessLookupError:
         pass  # The proven old Android connection may have just closed itself.
 

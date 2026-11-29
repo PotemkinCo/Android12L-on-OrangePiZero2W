@@ -2,11 +2,29 @@ name: macOS NCM boot artifact
 on:
   workflow_dispatch:
   push:
-    branches: [macos-cdc-ncm, fix/ncm-link-activation]
+    branches: [macos-cdc-ncm, fix/ncm-link-activation, fix/ncm-host-diagnostics]
 permissions:
   contents: read
 jobs:
+  native-ep0:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Build self-contained read-only EP0 helper
+        run: bash tools/build-ncm-ep0-native.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ncm-native-${{ matrix.os }}
+          path: tools/native/
+          if-no-files-found: error
+          retention-days: 30
   build:
+    needs: native-ep0
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     env:
@@ -60,6 +78,13 @@ jobs:
           python3 tools/build-watchdog-bootloader.py
           python3 tools/build-android-userspace.py --ncm --trace-nbd --live-kmsg
           bash tools/boot-usb-android-diagnostic.sh --check-userspace
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: ncm-native-*
+          merge-multiple: true
+          path: tools/native/
+      - name: Restore executable permissions on verified native helpers
+        run: chmod +x tools/native/*/ncm-ep0
       - name: Package verified boot overlay
         run: python3 tools/package-ncm-boot.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -77,7 +102,7 @@ jobs:
     needs: build
     strategy:
       matrix:
-        os: [ubuntu-22.04, macos-15]
+        os: [ubuntu-22.04, macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
@@ -96,5 +121,10 @@ jobs:
           python3 tools/stop-android-usb.py --help
           python3 tools/serve-usb-disk.py --help
           python3 tools/read-ncm-trace.py --help
+          python3 tools/capture-ncm-host.py --help
+          OPI_LIBUSB1_PATH=/nonexistent python3 tools/read-ncm-trace.py --probe-backend
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            python3 tools/capture-ncm-host.py --duration 1 --output "$RUNNER_TEMP/ncm-host-smoke.jsonl"
+          fi
           python3 -m compileall -q tools
           bash -n tools/host-sunxi-fel.sh tools/boot-usb-android-diagnostic.sh

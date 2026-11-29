@@ -73,7 +73,14 @@ def main():
     runtime = logs / 'portable-android-runtime.json'
     server = None
     live_logger = None
+    host_capture = None
     try:
+        if manifest.get('usb_gadget') == 'ncm' and sys.platform == 'darwin':
+            with (logs / 'ncm-host-capture.log').open('w') as output:
+                host_capture = subprocess.Popen([sys.executable, str(ROOT / 'tools/capture-ncm-host.py'),
+                                                  '--duration', '240', '--output', str(logs / 'ncm-host-timeline.jsonl')],
+                                                 cwd=ROOT, stdout=output, stderr=subprocess.STDOUT,
+                                                 start_new_session=True)
         if manifest.get('live_kernel_logging'):
             with (logs / 'portable-android-live-kmsg.jsonl').open('w') as output:
                 live_logger = subprocess.Popen([sys.executable, '-u',
@@ -159,6 +166,9 @@ def main():
                 time.sleep(2)
         raise RuntimeError('Android control did not verify within the configured wait')
     finally:
+        if host_capture is not None and host_capture.poll() is None:
+            host_capture.terminate()
+            host_capture.wait(timeout=15)
         if live_logger is not None and live_logger.poll() is None:
             live_logger.terminate()
             live_logger.wait(timeout=5)

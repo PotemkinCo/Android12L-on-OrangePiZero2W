@@ -120,15 +120,22 @@ packet. Early events can wrap out of the bounded ring.
 
 While 1f3a:efeb is enumerated, a read-only device-recipient vendor EP0 request
 (0xc0/0x5a, wIndex 0x4f50, wValue byte offset) reads only this reserved window.
-The host tool uses native libusb without detaching drivers or claiming an
-interface:
+The artifact includes self-contained native EP0 helpers for Darwin arm64,
+Darwin x86_64 and Linux x86_64, with libusb 1.0.29 linked statically. They are
+built in Actions from SHA256-pinned libusb source; no runtime dependency install
+or Python dynamic-library discovery is needed. The helper opens only the target
+device and performs read-only EP0 requests without claiming interfaces or
+detaching drivers:
 
 ```sh
 python3 tools/read-ncm-trace.py --output logs/ncm-live-trace.json
 ```
 
-It also reads the standard configuration descriptor, saving the raw bytes and
-an interface/alt/endpoint summary. It does not issue SET requests. Actual macOS
+It also reads the standard configuration descriptor and selected configuration/
+alternate settings, saving the raw bytes and an interface/alt/endpoint summary.
+High-speed interrupt bInterval must be 1..16, maxpacket at least 16, and data
+alt 1 must contain a bulk IN/OUT pair. Descriptor validation does not establish
+that the driver accepted notification payloads. It does not issue SET requests. Actual macOS
 permission to read EP0 while AppleUSBNCMControl/Data own the interfaces must be
 verified; a failure is reported instead of detaching the drivers. The launcher
 makes one bounded EP0 capture attempt when the DHCP address is absent, and
@@ -149,6 +156,80 @@ Missing magic, bad geometry or no complete CRC-valid records cause capture
 failure; individual torn/corrupt records are excluded and counted. A cold power loss can erase the recorder. If SPL has already initialized
 RAM in the same FEL session, omit --initialize-ram. An existing raw dump can be
 checked without USB using --input logs/ncm-recovered-trace.bin.
+
+## Native EP0 backend and passive host evidence
+
+`python3 tools/read-ncm-trace.py --probe-backend` checks backend availability
+without accessing USB. The packaged native helper is preferred; OPI_NCM_EP0 can
+select another native helper. A helper beside OPI_SUNXI_FEL is also supported.
+Only when no helper is available does the tool try OPI_LIBUSB1_PATH or Python's
+find_library as a dynamic-library fallback. Missing backend and USB access errors
+are reported separately. A permissions/exclusive-driver error never triggers
+an automatic detach, dependency install or host configuration change.
+
+Each native directory includes libusb source, its LGPL license, the static
+library, helper source/object and RELINK.txt. The object can be relinked with a
+modified library. macOS runners check the executable has no libusb dylib
+reference, then both Intel and ARM runners exercise the packaged helper with an
+invalid dynamic-library override to verify the static backend is selected.
+
+For NCM on macOS, the launcher also starts a bounded passive host timeline for
+up to 240 seconds. It records host UTC/monotonic timestamps, existing
+AppleUSBNCMControl/Data IORegistry link properties, associated enX ifconfig and
+packet counters, and already-available unified logs. It never enables new system
+logging, reads the driver's interrupt endpoint, or configures the network.
+Capture ends with the launcher or its duration limit; stdout/stderr from the log
+stream are capped at 4 MiB/64 KiB. An explicit capture is available as:
+
+```sh
+python3 tools/capture-ncm-host.py --duration 120 --output logs/ncm-host-timeline.jsonl
+```
+
+Ordinary unprivileged macOS logs may omit USB payload bytes or deny access.
+That limitation is recorded. This tool cannot manufacture a host USB packet
+trace, and it does not claim host receipt from device-side completions. No raw
+interrupt-IN capture has been acquired from the user's Mac in this session.
+
+If an independently acquired host USB capture is available, --host-usb-events
+can import a JSON array of records with source="host-usb-capture", integer
+vid=7994, pid=61419, endpoint=132, direction="in", status=0, actual_length,
+positive host_utc_ns and payload_hex. These are successful efeb/0x84 transfers,
+not a copy of the device log. The decoder validates CDC headers/lengths, nonzero
+speed and Connected values, matches exact payload bytes to device completions,
+and includes preceding FIFO-consumed records. Repeated identical payloads remain
+ambiguous. Host UTC and device monotonic clocks are not automatically aligned;
+the report preserves both domains and external acquisition provenance.
+
+## Negotiation evidence and the PR #2 hardware report
+
+The supplied PR #2/run 46255130036 report recovered 113 valid RAM records and
+rejected 4, including GET_NTB_PARAMETERS, SET_CRC_MODE=0, SET_NTB_FORMAT=0 and
+SET_ETHERNET_PACKET_FILTER=30. SET_NTB_INPUT_SIZE was not present among the valid
+records. This is incomplete observation, so it cannot prove the host never sent
+that request. Raw capture files were not available for independent examination.
+
+The pinned kernel's ncm_reset_values initializes fixed_in_len to 16,384 bytes,
+matching its advertised dwNtbInMaxSize. [USB NCM section 9.2](https://www.usb.org/sites/default/files/NCM11.pdf)
+specifies that selecting data alt 0 restores the advertised maximum input size;
+section 7.2.7 describes selecting a different limit. The request is required to
+be supported; its absence in surviving logs does not establish the cause of an
+inactive link. Continuing with the default, stopping negotiation earlier and
+lost records remain possible explanations. The decoder reports request presence
+and observation gaps without inventing an effective negotiated size or issuing
+SET requests itself. No speculative gadget negotiation change is included.
+
+The same report observed successful device-side SPEED_CHANGE/Connected=1
+completions but IOLinkStatus=1 and no TX/DHCP. Those completions did not establish
+host acceptance. The inactive macOS link remains unresolved; physical acceptance
+is still pending. The reported dynamic-libusb discovery and ignored-SIGINT stop
+failures are addressed by the packaged native helper and verified-owner SIGTERM.
+
+After live FEL proof, stop sends SIGTERM to the PID/token/path-verified server.
+The server handles TERM by unwinding its socket and fsync/closing its locked
+image; the existing bounded lock-release wait and F2FS checkpoint checks remain.
+It never signals a mismatched owner, kills a server before FEL proof, or repairs
+an unclean filesystem. Software cannot guarantee clean checkpoints after an
+unclean guest reset; those failures are still reported rather than relabeled.
 
 ## Physical acceptance gate — pending
 

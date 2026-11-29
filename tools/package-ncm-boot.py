@@ -27,6 +27,10 @@ subprocess.run(['fdtget', dtb, node, 'no-map'], check=True, stdout=subprocess.DE
 abi = json.loads((target / 'ncm-module-abi.json').read_text())
 if not abi['unchanged_disk_modules_compatible']:
     raise ValueError('Baseline disk compatibility was not checked')
+native = sorted(str(p.relative_to(ROOT)) for p in (ROOT / 'tools/native').rglob('*') if p.is_file())
+for host in ['Linux-x86_64', 'Darwin-arm64', 'Darwin-x86_64']:
+    if not (ROOT / 'tools/native' / host / 'ncm-ep0').is_file():
+        raise ValueError('Missing self-contained EP0 helper: ' + host)
 manifest.update(baseline_release='v0.1.0', disk_image_modified=False,
                 build_commit=os.environ.get('GITHUB_SHA', subprocess.check_output(
                     ['git', 'rev-parse', 'HEAD'], text=True).strip()),
@@ -34,7 +38,7 @@ manifest.update(baseline_release='v0.1.0', disk_image_modified=False,
                 hardware_validation='pending: macOS AppleUSBNCMControl/AppleUSBNCMData and Linux cdc_ncm',
                 source_patches={p: hashlib.sha256(Path(p).read_bytes()).hexdigest()
                                 for p in ['src/kernel.patch', 'src/kernel-ncm.patch']})
-extra = ['prepared/android/arm64/ncm-module-abi.json',
+extra = [n for n in native if n.endswith('/ncm-ep0')] + ['prepared/android/arm64/ncm-module-abi.json',
          'prepared/android/arm64/kernel-usbnet-clang12-build/build-receipt.json',
          'prepared/android/arm64/confirm-android-control.sh',
          'prepared/android/arm64/confirm-android-ready.sh',
@@ -50,7 +54,7 @@ if stage.exists():
     shutil.rmtree(stage)
 stage.mkdir()
 tracked = subprocess.check_output(['git', 'ls-files', 'tools', 'src', 'licenses'], text=True).splitlines()
-paths = sorted(set(list(manifest['files']) + tracked + [
+paths = sorted(set(list(manifest['files']) + tracked + native + [
     'prepared/android/arm64/userspace-manifest.json',
     'prepared/android/arm64/boot-android-usb.txt', 'docs/macos-ncm.md', 'LICENSE', 'NOTICE.md']))
 for name in paths:

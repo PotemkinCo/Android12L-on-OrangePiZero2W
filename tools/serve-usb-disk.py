@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import signal
 import stat
 import struct
 import sys
@@ -56,8 +57,10 @@ def connect(host, port, wait, source_address):
 
 def serve(image, host, port, wait=0, source_address=None, progress_seconds=0, trace_requests=0):
     fd = os.open(image, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
+    locked = False
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        locked = True
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_size < 512 or info.st_size % 512:
             raise ValueError("Image must be an existing regular file with a nonzero, sector-aligned size")
@@ -123,7 +126,11 @@ def serve(image, host, port, wait=0, source_address=None, progress_seconds=0, tr
                 os.fsync(fd)
                 print(json.dumps({"status": "closed", "counts": dict(counts)}), flush=True)
     finally:
-        os.close(fd)
+        try:
+            if locked:
+                os.fsync(fd)
+        finally:
+            os.close(fd)
 
 
 def main():
@@ -148,7 +155,14 @@ def main():
           args.progress_seconds, args.trace_requests)
 
 
+def terminate_server(signum, frame):
+    # Detached launches may inherit SIGINT=ignore. TERM must unwind the socket
+    # and fsync/close the owned disk before releasing its lock.
+    raise SystemExit(0)
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, terminate_server)
     try:
         main()
     except (OSError, ValueError) as failure:
