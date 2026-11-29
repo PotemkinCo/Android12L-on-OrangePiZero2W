@@ -28,7 +28,7 @@ def fetch(item):
             print(folder + '/' + name, 'already verified', flush=True)
             return
     encoded = output.with_suffix(output.suffix + '.base64-download')
-    subprocess.run(['curl', '-fLsS', '--connect-timeout', '15', '--max-time', '180',
+    subprocess.run(['curl', '-fLsS', '--retry', '3', '--retry-max-time', '90', '--connect-timeout', '15', '--max-time', '180',
                     BASE + folder + '/' + name + '?format=TEXT', '-o', str(encoded)], check=True)
     data = base64.b64decode(encoded.read_bytes(), validate=True)
     actual = hashlib.sha1(f'blob {len(data)}\0'.encode() + data).hexdigest()

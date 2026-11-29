@@ -13,7 +13,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-from ncm_trace import BASE, SIZE, decode
+from ncm_trace import BASE, SIZE, decode, configuration
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -91,6 +91,7 @@ def main():
     if descriptors:
         args.output.with_suffix('.descriptors.bin').write_bytes(descriptors)
         result['configuration_descriptor_hex'] = descriptors.hex()
+        result['configuration'] = configuration(descriptors)
     result['channel'] = 'file' if args.input else 'fel' if args.fel else 'vendor-ep0'
     result['host_interrupt_receipt_verified'] = False
     args.output.write_text(json.dumps(result, indent=2) + '\n')

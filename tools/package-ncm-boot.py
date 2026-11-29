@@ -16,25 +16,14 @@ manifest_path = target / 'userspace-manifest.json'
 manifest = json.loads(manifest_path.read_text())
 if manifest.get('usb_gadget') != 'ncm':
     raise ValueError('Refusing to package a non-NCM payload')
-# Validate the generated text AND legacy U-Boot script, not metadata alone.
-import struct
-import zlib
-text = (target / 'boot-android-usb.txt').read_bytes()
-script = (target / 'boot-android-usb.scr').read_bytes()
-header = list(struct.unpack('>7I4B32s', script[:64]))
-header_crc = header[1]
-header[1] = 0
-if (header[0] != 0x27051956 or zlib.crc32(struct.pack('>7I4B32s', *header)) != header_crc
-        or header[3] != len(script) - 64 or zlib.crc32(script[64:]) != header[6]
-        or script[64:72] != struct.pack('>II', len(text), 0) or script[72:] != text):
-    raise ValueError('Generated U-Boot script length/CRC/text mismatch')
-params = text.decode().splitlines()[0].split()
-expected = ['g_ncm.idVendor=0x1f3a', 'g_ncm.idProduct=0xefeb',
-            'g_ncm.iProduct=OrangePi-Android-USB-NCM',
-            'g_ncm.dev_addr=02:1f:3a:00:00:02', 'g_ncm.host_addr=02:1f:3a:00:00:01',
-            'rdinit=/opi-init', 'opi_recovery', 'nbd.boot_platform=1']
-if any(params.count(value) != 1 for value in expected) or any(p.startswith('g_ether.') for p in params):
-    raise ValueError('Invalid generated NCM boot arguments')
+from ncm_boot import validate as validate_ncm_boot
+validate_ncm_boot((target / 'boot-android-usb.txt').read_bytes(),
+                  (target / 'boot-android-usb.scr').read_bytes())
+dtb = str(target / 'vendor-android-usb.dtb')
+node = '/reserved-memory/usb-flight@4f910000'
+if subprocess.check_output(['fdtget', '-t', 'x', dtb, node, 'reg'], text=True).split() != ['0', '4f910000', '0', '10000']:
+    raise ValueError('NCM flight recorder RAM reservation is absent or incorrect')
+subprocess.run(['fdtget', dtb, node, 'no-map'], check=True, stdout=subprocess.DEVNULL)
 abi = json.loads((target / 'ncm-module-abi.json').read_text())
 if not abi['unchanged_disk_modules_compatible']:
     raise ValueError('Baseline disk compatibility was not checked')
@@ -42,7 +31,7 @@ manifest.update(baseline_release='v0.1.0', disk_image_modified=False,
                 build_commit=os.environ.get('GITHUB_SHA', subprocess.check_output(
                     ['git', 'rev-parse', 'HEAD'], text=True).strip()),
                 github_run_id=os.environ.get('GITHUB_RUN_ID'),
-                hardware_validation='pending: macOS AppleUserNCM and Linux cdc_ncm',
+                hardware_validation='pending: macOS AppleUSBNCMControl/AppleUSBNCMData and Linux cdc_ncm',
                 source_patches={p: hashlib.sha256(Path(p).read_bytes()).hexdigest()
                                 for p in ['src/kernel.patch', 'src/kernel-ncm.patch']})
 extra = ['prepared/android/arm64/ncm-module-abi.json',

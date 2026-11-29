@@ -367,7 +367,19 @@
  }
  
  /*-------------------------------------------------------------------------*/
-@@ -1721,6 +1739,7 @@
+@@ -1676,6 +1694,11 @@
+ {
+ 	struct f_ncm *ncm = func_to_ncm(f);
+ 
++	unsigned long flags;
++	spin_lock_irqsave(&ncm->lock, flags);
++	ncm->notify_enabled = false;
++	spin_unlock_irqrestore(&ncm->lock, flags);
++	cancel_delayed_work_sync(&ncm->notify_work);
+ 	DBG(c->cdev, "ncm unbind\n");
+ 
+ 	hrtimer_cancel(&ncm->task_timer);
+@@ -1721,6 +1744,7 @@
  	ncm_string_defs[STRING_MAC_IDX].s = ncm->ethaddr;
  
  	spin_lock_init(&ncm->lock);
@@ -416,10 +428,14 @@
  	/* select fifo */
  	fifo_reg = USBC_SelectFIFO(g_sunxi_udc_io.usb_bsp_hdle, idx);
  
-@@ -631,6 +652,11 @@
+@@ -631,6 +652,15 @@
  
  	USBC_SelectActiveEp(g_sunxi_udc_io.usb_bsp_hdle, old_ep_index);
  
++	if (ret && (ep->bmAttributes & USB_ENDPOINT_XFERTYPE_MASK) == USB_ENDPOINT_XFER_INT) {
++		sunxi_udc_done(ep, req, -EOVERFLOW);
++		return 1;
++	}
 +	if ((ep->bmAttributes & USB_ENDPOINT_XFERTYPE_MASK) == USB_ENDPOINT_XFER_INT &&
 +	    (ep->bEndpointAddress & USB_DIR_IN) && req->req.length) {
 +		opi_usb_trace("int fifo loaded ep=%x count=%u actual=%u", ep->bEndpointAddress, count, req->req.actual);
@@ -428,15 +444,16 @@
  	if (is_last) {
  		if (!idx) {  /* ep0 */
  			ep->dev->ep0state = EP0_IDLE;
-@@ -1161,6 +1187,7 @@
+@@ -1161,6 +1191,8 @@
  	DMSG_DBG_UDC("ep0: bRequest = %d bRequestType %d wLength = %d\n",
  		crq->bRequest, crq->bRequestType, crq->wLength);
  
-+	opi_usb_trace("udc setup state=%u speed=%u type=%02x req=%02x value=%u index=%u len=%u", dev->ep0state, dev->gadget.speed, crq->bRequestType, crq->bRequest, le16_to_cpu(crq->wValue), le16_to_cpu(crq->wIndex), le16_to_cpu(crq->wLength));
++	if (!(crq->bRequestType == 0xc0 && crq->bRequest == 0x5a && le16_to_cpu(crq->wIndex) == 0x4f50))
++		opi_usb_trace("udc setup state=%u speed=%u type=%02x req=%02x value=%u index=%u len=%u", dev->gadget.state, dev->gadget.speed, crq->bRequestType, crq->bRequest, le16_to_cpu(crq->wValue), le16_to_cpu(crq->wIndex), le16_to_cpu(crq->wLength));
  	/* cope with automagic for some standard requests. */
  	dev->req_std = ((crq->bRequestType & USB_TYPE_MASK)
  						== USB_TYPE_STANDARD);
-@@ -1619,7 +1646,16 @@
+@@ -1619,7 +1651,16 @@
  			if (!USBC_Dev_IsWriteDataReady(
  						g_sunxi_udc_io.usb_bsp_hdle,
  						USBC_EP_TYPE_TX)) {
@@ -454,7 +471,7 @@
  			}
  		} else {
  			if (USBC_Dev_IsReadDataReady(
-@@ -1898,6 +1934,8 @@
+@@ -1898,6 +1939,8 @@
  	dma_irq = USBC_Readw(USBC_REG_DMA_INTS(dev->sunxi_udc_io->usb_vbase));
  
  	usb_irq = filtrate_irq_misc(usb_irq);
@@ -463,7 +480,7 @@
  
  	if (g_irq_debug) {
  		DMSG_INFO("\nirq: %02x,tx_irq=%02x,rx_irq=%02x, dma_irq:%x\n",
-@@ -2212,6 +2250,7 @@
+@@ -2212,6 +2255,7 @@
  	ep->desc = desc;
  	ep->halted = 0;
  	ep->bEndpointAddress = desc->bEndpointAddress;
@@ -471,16 +488,24 @@
  
  	/* ep_type */
  	if ((ep->bEndpointAddress) & USB_DIR_IN) { /* tx */
-@@ -2324,6 +2363,8 @@
+@@ -2308,6 +2352,7 @@
+ 		USBC_Dev_IsoUpdateEnable(g_sunxi_udc_io.usb_bsp_hdle);
+ 
+ 	USBC_INT_EnableEp(g_sunxi_udc_io.usb_bsp_hdle, ep_type, ep->num);
++	opi_usb_trace("ep hw enabled addr=%x type=%u fifo=%u csr=%x", ep->bEndpointAddress, ts_type, fifo_addr, USBC_Readw(USBC_REG_TXCSR(g_sunxi_udc_io.usb_vbase)));
+ 
+ 	USBC_SelectActiveEp(g_sunxi_udc_io.usb_bsp_hdle, old_ep_index);
+ 
+@@ -2323,6 +2368,8 @@
+ 	struct sunxi_udc_ep *ep = NULL;
  	u32 old_ep_index = 0;
  	unsigned long flags = 0;
- 
-+	opi_usb_trace("ep disable name=%s", _ep ? _ep->name : "null");
 +
++	opi_usb_trace("ep disable name=%s", _ep ? _ep->name : "null");
+ 
  	if (!_ep) {
  		DMSG_PANIC("ERR: invalid argment\n");
- 		return -EINVAL;
-@@ -2483,6 +2524,8 @@
+@@ -2483,6 +2530,8 @@
  	}
  
  	list_add_tail(&req->queue, &ep->queue);
@@ -577,18 +602,22 @@
 +#endif
 --- /dev/null
 +++ b/kernel/opi_usb_trace.c
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,96 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/* Fixed, uncached flight recorder. DT reserves this region before allocation.
 + * No printk, allocation or USB/network dependency in the writer. FEL may read
 + * it after a warm watchdog reset; retention must be checked on real hardware.
 + */
 +#include <linux/init.h>
++#include <linux/kernel.h>
++#include <linux/errno.h>
 +#include <linux/io.h>
 +#include <linux/ktime.h>
 +#include <linux/spinlock.h>
 +#include <linux/crc32.h>
 +#include <linux/opi_usb_trace.h>
++#include <linux/of_address.h>
++#include <linux/ioport.h>
 +#define TRACE_BASE 0x4f910000
 +#define TRACE_BYTES 0x10000
 +#define TRACE_SLOTS 255
@@ -615,7 +644,8 @@
 +	va_end(ap);
 +	record.ns = ktime_get_mono_fast_ns();
 +	record.sequence = (u64)trace_next + 1;
-+	record.crc = crc32_le(~0U, record.text, record.length) ^ ~0U;
++	record.crc = crc32_le(~0U, (u8 *)&record.ns, sizeof(record.ns) + sizeof(record.length));
++	record.crc = crc32_le(record.crc, record.text, record.length) ^ ~0U;
 +	slot = trace_ram + 64 + (trace_next % TRACE_SLOTS) * sizeof(record);
 +	/* Commit sequence last so readers can reject torn records. */
 +	writeq(0, slot);
@@ -641,9 +671,21 @@
 +static int __init opi_trace_init(void)
 +{
 +	extern bool opi_boot_diagnostics;
++	struct device_node *node;
++	struct resource resource;
++	bool reserved;
 +	BUILD_BUG_ON(sizeof(struct opi_trace_record) != 256);
 +	if (!opi_boot_diagnostics)
 +		return 0;
++	node = of_find_node_by_path("/reserved-memory/usb-flight@4f910000");
++	if (!node)
++		return 0;
++	reserved = of_device_is_available(node) && of_property_read_bool(node, "no-map") &&
++		!of_address_to_resource(node, 0, &resource) &&
++		resource.start == TRACE_BASE && resource_size(&resource) == TRACE_BYTES;
++	of_node_put(node);
++	if (!reserved)
++		return -EINVAL;
 +	trace_ram = ioremap_wc(TRACE_BASE, TRACE_BYTES);
 +	if (!trace_ram)
 +		return -ENOMEM;

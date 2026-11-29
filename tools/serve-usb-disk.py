@@ -34,11 +34,19 @@ def receive(connection, length):
 
 def connect(host, port, wait, source_address):
     deadline = time.monotonic() + wait
+    last_error = None
     while True:
         try:
             return socket.create_connection((host, port), timeout=2,
                                             source_address=(source_address, 0) if source_address else None)
         except OSError as error:
+            detail = (error.errno, str(error))
+            if detail != last_error:
+                print(json.dumps({'status': 'waiting for USB disk connection',
+                                  'source': source_address, 'board': host, 'port': port,
+                                  'errno': error.errno, 'error': str(error)}),
+                      file=sys.stderr, flush=True)
+                last_error = detail
             if time.monotonic() >= deadline or (not isinstance(error, TimeoutError) and error.errno not in (
                     errno.ECONNREFUSED, errno.ENETUNREACH, errno.EHOSTUNREACH,
                     errno.ETIMEDOUT, errno.EADDRNOTAVAIL)):
