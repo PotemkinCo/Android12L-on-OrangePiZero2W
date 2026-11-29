@@ -1,8 +1,8 @@
-name: macOS NCM boot artifact
+name: Linux and macOS USB runtime
 on:
   workflow_dispatch:
   push:
-    branches: [macos-cdc-ncm, fix/ncm-link-activation, fix/ncm-host-diagnostics, fix/ncm-short-notifications, fix/macos-ncm-notifications]
+    branches: [main, macos-cdc-ncm, fix/ncm-link-activation, fix/ncm-host-diagnostics, fix/ncm-short-notifications, fix/macos-ncm-notifications, fix/main-runtime-artifacts]
 permissions:
   contents: read
 jobs:
@@ -17,6 +17,8 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - name: Build self-contained read-only EP0 helper
         run: bash tools/build-ncm-ep0-native.sh
+      - name: Build native uploader and board preparation tools
+        run: bash tools/build-native-host-ci.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ncm-native-${{ matrix.os }}
@@ -84,14 +86,28 @@ jobs:
           merge-multiple: true
           path: tools/native/
       - name: Restore executable permissions on verified native helpers
-        run: chmod +x tools/native/*/ncm-ep0
+        run: chmod +x tools/native/*/ncm-ep0 tools/native/*/sunxi-fel tools/native/*/catch-fel tools/native/*/read-spi-usb
       - name: Package verified boot overlay
         run: python3 tools/package-ncm-boot.py
+      - name: Package full Linux and macOS runtime with pristine disk
+        run: |
+          python3 tools/package-usb-runtime.py --baseline downloads/android12l-usb-v0.1.0.tar.gz --overlay dist/android12l-macos-ncm-boot.tar.gz --output dist/runtime/android12l-usb-ncm.tar.gz
+          python3 tools/verify-android-usb-archive.py dist/runtime/android12l-usb-ncm.tar.gz
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: android12l-macos-ncm-boot
-          path: dist/*
+          path: |
+            dist/android12l-macos-ncm-boot.tar.gz
+            dist/userspace-manifest.json
+            dist/SHA256SUMS
           if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: android12l-usb-linux-macos
+          path: dist/runtime/*
+          if-no-files-found: error
+          compression-level: 0
           retention-days: 30
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
@@ -104,7 +120,7 @@ jobs:
       matrix:
         os: [ubuntu-22.04, macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -128,3 +144,18 @@ jobs:
           fi
           python3 -m compileall -q tools
           bash -n tools/host-sunxi-fel.sh tools/boot-usb-android-diagnostic.sh
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: android12l-usb-linux-macos
+          path: full-runtime
+      - name: Verify complete runtime and native uploader without USB access
+        shell: bash
+        run: |
+          cd full-runtime
+          shasum -a 256 -c SHA256SUMS
+          python3 ../android12l-macos-ncm-boot/tools/verify-android-usb-archive.py android12l-usb-ncm.tar.gz
+          tar xzf android12l-usb-ncm.tar.gz
+          cd android12l-usb-ncm
+          python3 tools/start-android-usb.py --check
+          bash tools/host-sunxi-fel.sh --help
+          OPI_LIBUSB1_PATH=/nonexistent python3 tools/read-ncm-trace.py --probe-backend

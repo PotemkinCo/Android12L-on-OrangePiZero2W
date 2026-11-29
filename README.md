@@ -12,17 +12,19 @@ This is still an early prerelease; see [tested scope](docs/validation.md).
 
 ## Download and start
 
-1. Download **[android12l-usb-v0.1.0.tar.gz](https://github.com/PotemkinCo/Android12L-on-OrangePiZero2W/releases/download/v0.1.0/android12l-usb-v0.1.0.tar.gz)**
-   and **[SHA256SUMS](https://github.com/PotemkinCo/Android12L-on-OrangePiZero2W/releases/download/v0.1.0/SHA256SUMS)**.
-   Use the release asset, **not GitHub's “Source code” ZIP**. Allow 10 GiB free disk space.
+1. Open the latest successful **[Linux and macOS USB runtime build](https://github.com/PotemkinCo/Android12L-on-OrangePiZero2W/actions/workflows/macos-ncm.yml)**
+   and download its **android12l-usb-linux-macos** artifact. Unzip it to obtain
+   **android12l-usb-ncm.tar.gz**, **SHA256SUMS**, and the userspace manifest.
+   The same archive supports Linux x86_64, Intel Macs and Apple Silicon Macs,
+   with the public Android disk and native USB tools included. Allow 10 GiB free
+   disk space. Use this artifact, not GitHub's “Source code” ZIP.
 2. Install the [host prerequisites](docs/host-setup.md), verify, and extract:
 
    ```sh
-   awk '$2 == "android12l-usb-v0.1.0.tar.gz" { print }' SHA256SUMS | shasum -a 256 -c
-   tar xzf android12l-usb-v0.1.0.tar.gz
-   cd android12l-usb-v0.1.0
-   bash tools/build-native-fel.sh
-   bash tools/build-board-tools.sh
+   shasum -a 256 -c SHA256SUMS
+   tar xzf android12l-usb-ncm.tar.gz
+   cd android12l-usb-ncm
+   python3 tools/start-android-usb.py --check
    ```
 
 3. **Once per factory board**, disconnect it, run the following command, then
@@ -141,14 +143,20 @@ hardened daily-use image. Bluetooth is disabled in this profile.
 [Actual Android screenshot](docs/android-home.png) · [Hardware results](docs/hardware-validation.json).
 
 See [tested scope and limitations](docs/validation.md). Other board/RAM variants
-and actual macOS execution are not verified. No Wi-Fi boot or standalone boot:
+remain unverified. macOS NCM boot/traffic/stop results are recorded below;
+macOS ECM remains unsupported. No Wi-Fi boot or standalone boot:
 the computer supplies the disk throughout the session.
 
 Original project code uses [Apache-2.0](LICENSE), except where file headers say
 otherwise. Third-party components retain their licenses: [notices](NOTICE.md).
 
-## Experimental macOS CDC-NCM build
+## Linux and macOS CDC-NCM builds
 
-A separate [GitHub Actions NCM boot overlay](docs/macos-ncm.md) targets macOS
-AppleUSBNCMControl/AppleUSBNCMData with USB PID 0xefeb, reusing the v0.1.0 Android disk. It is pending
-macOS and Linux hardware validation. The v0.1.0 ECM release is unchanged.
+Every push to `main` builds the complete NCM runtime above and a smaller
+[NCM boot overlay](docs/macos-ncm.md) for existing stopped runtime copies.
+NCM uses Linux `cdc_ncm` or macOS AppleUSBNCMControl/AppleUSBNCMData with PID
+0xefeb. The FIFO correction passed the contributor's macOS boot, sustained
+traffic and clean-stop test; physical Linux NCM validation remains pending.
+The hardware-tested Linux ECM [v0.1.0 release](https://github.com/PotemkinCo/Android12L-on-OrangePiZero2W/releases/tag/v0.1.0)
+remains available unchanged; its older host tools require the native build
+steps in its bundled README.

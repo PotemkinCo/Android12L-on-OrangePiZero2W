@@ -64,9 +64,21 @@ the earlier hardware-tested SPI environment operation exactly.
 The new generalized first-time factory setup wrapper has not had its own full
 run on another factory board; its underlying maintenance/write protocol was
 hardware tested and its backup/validation/edit logic checked offline. Therefore
-v0.1.0 remains an early prerelease. Actual macOS USB execution, other board/RAM
+v0.1.0 remains an early prerelease. Its macOS ECM path, other board/RAM
 variants, interactive scrcpy, Bluetooth, HDMI/audio/cameras and long-duration
 reliability remain unverified. Bluetooth is disabled by the readiness helper.
 
 Archives retain their build-time pending-validation notes; this document and
 the release-page update are the current test status. Download hashes are unchanged.
+
+## NCM runtime — 2026-11-29
+
+The current Actions package reuses the exact pristine v0.1.0 disk, with the
+separate H616 FIFO-corrected NCM kernel and native tools for Linux x86_64 and
+Intel/Apple Silicon macOS. [PR #5](https://github.com/PotemkinCo/Android12L-on-OrangePiZero2W/pull/5)
+records the contributor's successful macOS 15 full boot, active link, automatic
+DHCP, reverse NBD, ADB, 163,190 outbound packets and normal clean shutdown.
+See [NCM validation details](macos-ncm.md#verified-macos-15-hardware-result).
+Physical Linux NCM validation and a hardware run of the newly combined archive
+remain pending. CI builds and checks the archive on all three host platforms;
+it does not access a board or establish additional hardware results.

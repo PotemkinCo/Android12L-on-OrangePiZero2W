@@ -29,8 +29,9 @@ if not abi['unchanged_disk_modules_compatible']:
     raise ValueError('Baseline disk compatibility was not checked')
 native = sorted(str(p.relative_to(ROOT)) for p in (ROOT / 'tools/native').rglob('*') if p.is_file())
 for host in ['Linux-x86_64', 'Darwin-arm64', 'Darwin-x86_64']:
-    if not (ROOT / 'tools/native' / host / 'ncm-ep0').is_file():
-        raise ValueError('Missing self-contained EP0 helper: ' + host)
+    for program in ['ncm-ep0', 'sunxi-fel', 'catch-fel', 'read-spi-usb']:
+        if not (ROOT / 'tools/native' / host / program).is_file():
+            raise ValueError('Missing native host tool: ' + host + '/' + program)
 receipt = json.loads((target / 'kernel-usbnet-clang12-build/build-receipt.json').read_text())
 compiled_notify = receipt.get('notification_descriptors')
 if not compiled_notify or any(v['maxpacket'] != 32 for v in compiled_notify.values()):
@@ -44,7 +45,7 @@ manifest.update(baseline_release='v0.1.0', disk_image_modified=False,
                 hardware_validation='pending: macOS AppleUSBNCMControl/AppleUSBNCMData and Linux cdc_ncm',
                 source_patches={p: hashlib.sha256(Path(p).read_bytes()).hexdigest()
                                 for p in ['src/kernel.patch', 'src/kernel-ncm.patch']})
-extra = [n for n in native if n.endswith('/ncm-ep0')] + ['prepared/android/arm64/ncm-module-abi.json',
+extra = [n for n in native if Path(n).name in {'ncm-ep0', 'sunxi-fel', 'catch-fel', 'read-spi-usb'}] + ['prepared/android/arm64/ncm-module-abi.json',
          'prepared/android/arm64/kernel-usbnet-clang12-build/build-receipt.json',
          'prepared/android/arm64/confirm-android-control.sh',
          'prepared/android/arm64/confirm-android-ready.sh',
