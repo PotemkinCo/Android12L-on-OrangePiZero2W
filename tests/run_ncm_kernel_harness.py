@@ -155,7 +155,30 @@ int main(void) {
 '''
 
 
+def check_fifo_layout():
+    """Preprocess the actual vendor layout for H616 and an 8 KiB SoC in CI."""
+    header = (SOURCE / 'drivers/usb/sunxi_usb/include/sunxi_udc.h').read_text()
+    layout = header[header.index('static const char ep0name'):header.index('/*\n * ep_fifo_in')]
+    with tempfile.TemporaryDirectory(prefix='opi-fifo-layout-') as directory:
+        path = Path(directory) / 'layout.c'
+        path.write_text(layout)
+        for arch, limit, ep4, ep5 in [('SUN50IW9', 4096, 3584, False),
+                                       ('SUN50IW1', 8192, 5632, True)]:
+            text = subprocess.check_output(['cc', '-E', '-P', '-DCONFIG_ARCH_'+arch+'=1', str(path)], text=True)
+            entries = re.findall(r'\{(ep\w+),\s*(\d+),\s*(\d+),\s*([01])\}', text)
+            assert entries
+            end = 0
+            for name, address, size, double in entries:
+                address, size = int(address), int(size)
+                assert address >= end and address + size <= limit, (arch, name, address, size)
+                end = address + size  # table size includes both banks
+            assert next(int(a) for n,a,z,d in entries if n == 'ep4_int_name') == ep4
+            assert any(n == 'ep5in_bulk_name' for n,a,z,d in entries) == ep5
+            print(arch, 'actual FIFO table fits', limit, 'bytes; EP4 at', ep4, 'PASS')
+
+
 def main():
+    check_fifo_layout()
     ncm = (SOURCE / 'drivers/usb/gadget/function/f_ncm.c').read_text()
     packet = int(re.search(r'#define\s+NCM_NOTIFY_MAXPACKET\s+(\d+)', ncm).group(1))
     ncm = ncm[ncm.index('static void ncm_notify_schedule'):ncm.index('static void ncm_ep0out_complete')]

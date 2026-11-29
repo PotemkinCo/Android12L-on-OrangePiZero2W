@@ -303,3 +303,30 @@ in userspace-manifest.json until evidence from the same physical boot establishe
   checkpoint checks without unplugging; repeat boot/stop with Linux cdc_ncm.
 
 No physical pass is asserted by this implementation or its CI checks.
+
+## H616/H618 FIFO layout correction
+
+The pinned vendor source incorrectly includes SUN50IW9 in the 8 KiB FIFO
+layout. EP4 interrupt IN is placed at byte 5632, while bulk EP1 IN/OUT are
+at 512/1536. The H616 user manual section 9.4.1 specifies 4 KiB plus the
+64-byte EP0 FIFO. Selecting an 8 KiB size in USBC_ConfigFIFO_Base only
+updates software bookkeeping; it does not enlarge hardware SRAM.
+See the [H616 manual](https://linux-sunxi.org/images/2/24/H616_User_Manual_V1.0_cleaned.pdf).
+
+This NCM overlay selects the existing 4 KiB vendor layout for SUN50IW9:
+EP1 IN/OUT use single 512-byte banks at 512/1024, and EP4 uses a 512-byte
+bank at 3584. EP5 is excluded consistently from the endpoint array and
+interrupt loop. Other SoCs retain their existing layout. The baseline ECM
+patch/configuration and v0.1.0 artifact are unchanged.
+
+Read-only inspection of macOS 15 driver symbols and notification handlers
+found that NETWORK_CONNECTION uses nonzero wValue, and SPEED_CHANGE requires
+wLength >= 8 and reads two little-endian 32-bit speeds. The common CDC
+completion handler requires success and at least eight received bytes, then
+passes the buffer to the class callback. The traced notification fields meet
+these checks; an out-of-range FIFO is a transport defect that descriptor or
+notification-order changes cannot correct. No Apple binary is distributed.
+
+CI preprocesses the actual patched FIFO table for SUN50IW9 and an 8 KiB
+SoC, checking bounds, non-overlap, EP4 placement and EP5 availability. A green
+build alone does not establish a live link or successful Android shutdown.
