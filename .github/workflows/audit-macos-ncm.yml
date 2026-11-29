@@ -1,0 +1,53 @@
+name: Read-only macOS NCM driver audit
+on:
+  workflow_dispatch:
+  push:
+    branches: [investigate/ncm-post-pr3]
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: macos-15-intel
+    timeout-minutes: 10
+    steps:
+      - name: Inspect installed NCM driver metadata and symbols
+        shell: bash
+        run: |
+          sw_vers
+          uname -a
+          csrutil status
+          python3 - <<'PY'
+          import os, plistlib, subprocess
+          from pathlib import Path
+          bases = [Path('/System/Library/Extensions'), Path('/System/Library/DriverExtensions'), Path('/Library/Apple/System/Library/Extensions')]
+          bundles = []
+          for base in bases:
+              if not base.exists():
+                  continue
+              for current, directories, files in os.walk(base):
+                  if 'ncm' in Path(current).name.lower():
+                      bundles.append(Path(current))
+          for path in bundles:
+              print('NCM PATH', path, flush=True)
+              if not path.is_dir():
+                  continue
+              for info in [path / 'Contents/Info.plist', path / 'Info.plist']:
+                  if not info.is_file():
+                      continue
+                  value = plistlib.loads(info.read_bytes())
+                  print('INFO', {k: value.get(k) for k in ['CFBundleIdentifier','CFBundleVersion','CFBundleExecutable','IOKitPersonalities']}, flush=True)
+                  executable = path / 'Contents/MacOS' / value.get('CFBundleExecutable', '')
+                  if not executable.is_file():
+                      continue
+                  for command in [['file', str(executable)], ['nm', '-C', str(executable)]]:
+                      result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+                      if command[0] == 'nm':
+                          lines = [row for row in result.stdout.splitlines() if any(k in row.lower() for k in ['notification','linkstatus','speed','interrupt','ncmdata','ncmcontrol'])]
+                          print('\n'.join(lines[:250]), flush=True)
+                      else:
+                          print(result.stdout, result.stderr, flush=True)
+                  # Only list matching strings; do not upload Apple's binary.
+                  result = subprocess.run(['strings', str(executable)], capture_output=True, text=True, timeout=30)
+                  print('MATCHING STRINGS', '\n'.join(row for row in result.stdout.splitlines() if any(k in row.lower() for k in ['notification','link status','connection speed','interrupt','networkconnection','speedchange']))[:16000], flush=True)
+          print('BUNDLES FOUND', len(bundles), flush=True)
+          PY
