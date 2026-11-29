@@ -13,8 +13,9 @@ bit-for-bit reproducibility across future runner updates is not claimed.
 Download `android12l-macos-ncm-boot` from a successful run. It contains a tarball,
 its SHA256SUMS and the generated userspace-manifest.json. The tarball has its own
 SHA256SUMS for every packaged file. This is a **boot overlay**, without an Android
-disk. It is pending hardware validation on both macOS 15 and Linux; a successful
-CI run does not establish AppleUSBNCMControl/AppleUSBNCMData binding or interrupt delivery.
+disk. The H616 FIFO correction below passed a complete macOS 15 hardware
+boot/traffic/normal-stop test. Physical Linux cdc_ncm validation remains pending;
+CI smoke checks alone do not establish hardware behavior.
 
 The reported macOS 15 ECM failure is an inactive AppleUserECM link despite
 received frames, followed by the existing clean recovery to FEL. NCM is a
@@ -119,9 +120,9 @@ build receipt and userspace-manifest.json.
 The metadata-only macOS CI audit found AppleUSBNCMControl/Data and their CDC
 notification handler symbols on macOS 15.7.9. It did not determine the host
 interrupt read length or parser behavior on the user's 15.7.3 host. No Apple
-binary/disassembly is part of this artifact. The physical IOLinkStatus=3,
-automatic DHCP, Android/ADB, sustained TX and normal-stop/Linux gates remain
-pending until a hardware run of this candidate supplies the evidence.
+binary/disassembly is part of this artifact. The short-packet candidate subsequently failed the macOS hardware test: the
+link remained inactive. The FIFO correction and successful macOS results below
+supersede that candidate; physical Linux cdc_ncm validation remains pending.
 
 ## Interrupt-IN transport and notification sequencing
 
@@ -147,8 +148,9 @@ The Actions harness compiles the actual patched NCM worker and PIO C functions
 against fake endpoints with address/undefined-behavior sanitizers. It exercises
 open/alt order, dirty in-flight state, CONNECT starvation, retry exhaustion,
 disabled endpoints and FIFO busy/consumption. It does not emulate a USB host or
-prove electrical packet delivery. Physical Linux cdc_ncm and macOS acceptance
-remain pending. The original v0.1.0 ECM release assets are unchanged.
+prove electrical packet delivery. The FIFO correction below passed macOS
+hardware acceptance; physical Linux cdc_ncm validation remains pending.
+The original v0.1.0 ECM release assets are unchanged.
 
 ## Diagnostics without DHCP
 
@@ -330,3 +332,39 @@ notification-order changes cannot correct. No Apple binary is distributed.
 CI preprocesses the actual patched FIFO table for SUN50IW9 and an 8 KiB
 SoC, checking bounds, non-overlap, EP4 placement and EP5 availability. A green
 build alone does not establish a live link or successful Android shutdown.
+
+
+### Verified macOS 15 hardware result
+
+On 2026-11-29, the Actions-built FIFO correction passed all of these gates
+on one real Orange Pi Zero 2W boot with a macOS 15 host:
+
+- USB 1f3a:efeb at 480 Mb/s, with AppleUSBNCMControl and AppleUSBNCMData.
+- IOLinkStatus=3, active Ethernet interface and automatic DHCP lease
+  192.168.246.1/30 from 192.168.246.2; no host configuration change.
+- Reverse NBD on port 5555 served Android, and ADB at 192.168.246.2:5555
+  returned sys.boot_completed=1.
+- 163,190 host outbound packets with zero input/output interface errors.
+  A 32 MiB ADB stream to /dev/null completed in 3.37 seconds.
+- Normal stop received the Android shutdown acknowledgment, verified live
+  FEL 1f3a:efe8, confirmed the owned disk server exited and acquired the
+  image lock. Both F2FS checkpoint CRCs and footers verified, and both
+  checkpoint packs had clean-unmount flags.
+
+The live recorder contained 122 valid records with zero corrupt records,
+including EP4 FIFO=3584 and completed speed/connection notifications. Earlier
+failed tests used FIFO=5632 with the same notification payloads and endpoint
+maximum packet size. This establishes the misplaced FIFO as the link defect;
+changing NCM negotiation, notification order or host settings was unnecessary.
+
+[Actions run 46275913010](https://github.com/botherer-from-hell/Android12L-on-OrangePiZero2W/actions/runs/46275913010)
+passed all seven jobs. Kernel compilation, the actual C harnesses, module ABI
+verification and packaging ran in Actions. The downloaded archive and its
+inner payload checksums passed; independent compiled-image inspection confirmed
+the seven-entry FIFO table and EP4 address. The tested archive SHA256 was
+`3dc446fcd06cd06b6f1fc2c151dfae0bbbf9e11401b9f5b3efd7779c866d6eda`.
+
+The unchanged v0.1.0 runtime supplied the disposable test disk; all disposable
+test copies were removed after the normal stop. The baseline ECM source patch,
+configuration and default build commands are unchanged. Linux host smoke tests
+passed, but a new physical Linux ECM/NCM boot was not performed in this test.
