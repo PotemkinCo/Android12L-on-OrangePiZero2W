@@ -72,6 +72,8 @@ with output.open('wb') as raw, gzip.GzipFile(filename='', mode='wb', fileobj=raw
                     archive.addfile(info, stream)
             else:
                 archive.addfile(info)
-(dist / 'SHA256SUMS').write_text(hashlib.sha256(output.read_bytes()).hexdigest() + '  ' + output.name + '\n')
 shutil.copyfile(manifest_path, dist / 'userspace-manifest.json')
+(dist / 'SHA256SUMS').write_text(''.join(
+    hashlib.sha256((dist / name).read_bytes()).hexdigest() + '  ' + name + '\n'
+    for name in [output.name, 'userspace-manifest.json']))
 print('Packaged verified NCM boot overlay; existing disk and ECM release untouched')

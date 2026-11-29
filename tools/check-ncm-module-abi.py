@@ -31,8 +31,14 @@ with tempfile.TemporaryDirectory() as temp:
         modules.append(path)
         exports = subprocess.run(['modprobe', '--show-exports', str(path)],
                                  capture_output=True, text=True)
-        if exports.returncode and 'No data available' not in exports.stderr:
-            raise RuntimeError(exports.stderr)
+        if exports.returncode:
+            # kmod 29 reports ENOENT, newer kmod ENODATA for no exports.
+            # Prove absence using ELF symbols rather than matching errno text.
+            symbols = run('readelf', '-sW', str(path))
+            if re.search(r'\b__ksymtab_\w+', symbols):
+                raise RuntimeError(exports.stderr)
+            if exports.stdout.strip():
+                raise ValueError('Partial module export listing: ' + name)
         for row in exports.stdout.splitlines():
             crc, symbol = row.split()
             if symbol in versions and versions[symbol] != int(crc, 16):
