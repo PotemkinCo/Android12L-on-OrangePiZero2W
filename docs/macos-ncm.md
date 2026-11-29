@@ -13,8 +13,9 @@ bit-for-bit reproducibility across future runner updates is not claimed.
 Download `android12l-macos-ncm-boot` from a successful run. It contains a tarball,
 its SHA256SUMS and the generated userspace-manifest.json. The tarball has its own
 SHA256SUMS for every packaged file. This is a **boot overlay**, without an Android
-disk. It is pending hardware validation on both macOS 15 and Linux; a successful
-CI run does not establish AppleUSBNCMControl/AppleUSBNCMData binding or interrupt delivery.
+disk. The H616 FIFO correction below passed a complete macOS 15 hardware
+boot/traffic/normal-stop test. Physical Linux cdc_ncm validation remains pending;
+CI smoke checks alone do not establish hardware behavior.
 
 The reported macOS 15 ECM failure is an inactive AppleUserECM link despite
 received frames, followed by the existing clean recovery to FEL. NCM is a
@@ -75,6 +76,54 @@ reverse NBD on port 5555, 512 MiB logical zram, 300-second watchdog guard and
 120-second disk-attach recovery. The watchdog-safe RAM bootloader is regenerated
 by the existing helper without changing executable images or SPI.
 
+## Post-PR #3 notification framing candidate
+
+The reported macOS 15.7.3 test passed live EP0 capture (128 valid records, no
+rejections), software FEL recovery and detached-server stop with a released lock
+and clean checkpoints. The live sequence supplied for records 27–116 shows:
+
+| Event | Device monotonic time (s) |
+|---|---:|
+| Data alt 1 | 3.372683 |
+| Netdev open | 3.372709 |
+| SPEED_CHANGE loaded / completed | 3.372952 / 3.401247 |
+| Connected=1 loaded / completed | 3.401268 / 3.433248 |
+
+Those valid records establish the device-side order and roughly 32 ms polling
+cadence. They do not show what completed host read buffers contained. Packet
+ACK/FIFO completion and host read completion are different boundaries.
+
+The previous endpoint's wMaxPacketSize was 16. A 16-byte SPEED_CHANGE exactly
+fills that packet; for a host read buffer larger than 16, the following 8-byte
+NETWORK_CONNECTION can terminate the same interrupt transfer, yielding 24 bytes.
+A host parser expecting one CDC notification per completed read may then fail to
+handle the connection notification. This is a testable explanation, not a proven
+observation about AppleUSBNCMControl on the user's Mac.
+
+This candidate changes only the NCM notification endpoint maximum packet size
+to 32 (FS/HS/SS and the SS companion). Notification payloads remain 16 and 8 bytes,
+so each is now a short packet and terminates the host transfer independently.
+USB interrupt-transfer completion rules are specified in USB 2.0 section 5.7.3;
+see the [USB 2.0 specification](https://www.usb.org/document-library/usb-20-specification).
+Endpoint address 0x84, polling intervals, bulk endpoints, notification contents,
+link-state conditions, USB identity, boot/disk contracts and the passing PR #3
+host tools are retained. No static IP, carrier override or host change is used.
+
+CI tests the emitted packet lengths through the actual PIO C function and a
+USB transfer-completion model for host reads of 16/32/64/256 bytes. It reproduces
+the old 24-byte coalescing case for an oversized read and verifies separate
+16/8-byte transfers with MPS 32. Staging inspects the descriptor structures in
+the actual compiled ARM64 Image, including SS companion agreement, rather than
+trusting a source constant or manifest. The compiled values are recorded in the
+build receipt and userspace-manifest.json.
+
+The metadata-only macOS CI audit found AppleUSBNCMControl/Data and their CDC
+notification handler symbols on macOS 15.7.9. It did not determine the host
+interrupt read length or parser behavior on the user's 15.7.3 host. No Apple
+binary/disassembly is part of this artifact. The short-packet candidate subsequently failed the macOS hardware test: the
+link remained inactive. The FIFO correction and successful macOS results below
+supersede that candidate; physical Linux cdc_ncm validation remains pending.
+
 ## Interrupt-IN transport and notification sequencing
 
 The original vendor sunxi PIO code completed a request immediately after copying
@@ -99,8 +148,9 @@ The Actions harness compiles the actual patched NCM worker and PIO C functions
 against fake endpoints with address/undefined-behavior sanitizers. It exercises
 open/alt order, dirty in-flight state, CONNECT starvation, retry exhaustion,
 disabled endpoints and FIFO busy/consumption. It does not emulate a USB host or
-prove electrical packet delivery. Physical Linux cdc_ncm and macOS acceptance
-remain pending. The original v0.1.0 ECM release assets are unchanged.
+prove electrical packet delivery. The FIFO correction below passed macOS
+hardware acceptance; physical Linux cdc_ncm validation remains pending.
+The original v0.1.0 ECM release assets are unchanged.
 
 ## Diagnostics without DHCP
 
@@ -255,3 +305,65 @@ in userspace-manifest.json until evidence from the same physical boot establishe
   checkpoint checks without unplugging; repeat boot/stop with Linux cdc_ncm.
 
 No physical pass is asserted by this implementation or its CI checks.
+
+## H616/H618 FIFO layout correction
+
+The pinned vendor source incorrectly includes SUN50IW9 in the 8 KiB FIFO
+layout. EP4 interrupt IN is placed at byte 5632, while bulk EP1 IN/OUT are
+at 512/1536. The H616 user manual section 9.4.1 specifies 4 KiB plus the
+64-byte EP0 FIFO. Selecting an 8 KiB size in USBC_ConfigFIFO_Base only
+updates software bookkeeping; it does not enlarge hardware SRAM.
+See the [H616 manual](https://linux-sunxi.org/images/2/24/H616_User_Manual_V1.0_cleaned.pdf).
+
+This NCM overlay selects the existing 4 KiB vendor layout for SUN50IW9:
+EP1 IN/OUT use single 512-byte banks at 512/1024, and EP4 uses a 512-byte
+bank at 3584. EP5 is excluded consistently from the endpoint array and
+interrupt loop. Other SoCs retain their existing layout. The baseline ECM
+patch/configuration and v0.1.0 artifact are unchanged.
+
+Read-only inspection of macOS 15 driver symbols and notification handlers
+found that NETWORK_CONNECTION uses nonzero wValue, and SPEED_CHANGE requires
+wLength >= 8 and reads two little-endian 32-bit speeds. The common CDC
+completion handler requires success and at least eight received bytes, then
+passes the buffer to the class callback. The traced notification fields meet
+these checks; an out-of-range FIFO is a transport defect that descriptor or
+notification-order changes cannot correct. No Apple binary is distributed.
+
+CI preprocesses the actual patched FIFO table for SUN50IW9 and an 8 KiB
+SoC, checking bounds, non-overlap, EP4 placement and EP5 availability. A green
+build alone does not establish a live link or successful Android shutdown.
+
+
+### Verified macOS 15 hardware result
+
+On 2026-11-29, the Actions-built FIFO correction passed all of these gates
+on one real Orange Pi Zero 2W boot with a macOS 15 host:
+
+- USB 1f3a:efeb at 480 Mb/s, with AppleUSBNCMControl and AppleUSBNCMData.
+- IOLinkStatus=3, active Ethernet interface and automatic DHCP lease
+  192.168.246.1/30 from 192.168.246.2; no host configuration change.
+- Reverse NBD on port 5555 served Android, and ADB at 192.168.246.2:5555
+  returned sys.boot_completed=1.
+- 163,190 host outbound packets with zero input/output interface errors.
+  A 32 MiB ADB stream to /dev/null completed in 3.37 seconds.
+- Normal stop received the Android shutdown acknowledgment, verified live
+  FEL 1f3a:efe8, confirmed the owned disk server exited and acquired the
+  image lock. Both F2FS checkpoint CRCs and footers verified, and both
+  checkpoint packs had clean-unmount flags.
+
+The live recorder contained 122 valid records with zero corrupt records,
+including EP4 FIFO=3584 and completed speed/connection notifications. Earlier
+failed tests used FIFO=5632 with the same notification payloads and endpoint
+maximum packet size. This establishes the misplaced FIFO as the link defect;
+changing NCM negotiation, notification order or host settings was unnecessary.
+
+Actions run `46275913010` passed all seven jobs. Kernel compilation, the actual C harnesses, module ABI
+verification and packaging ran in Actions. The downloaded archive and its
+inner payload checksums passed; independent compiled-image inspection confirmed
+the seven-entry FIFO table and EP4 address. The tested archive SHA256 was
+`3dc446fcd06cd06b6f1fc2c151dfae0bbbf9e11401b9f5b3efd7779c866d6eda`.
+
+The unchanged v0.1.0 runtime supplied the disposable test disk; all disposable
+test copies were removed after the normal stop. The baseline ECM source patch,
+configuration and default build commands are unchanged. Linux host smoke tests
+passed, but a new physical Linux ECM/NCM boot was not performed in this test.

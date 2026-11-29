@@ -7,6 +7,10 @@ PIO FIFO ownership/ACK boundaries with a deterministic fake endpoint backend.
 from pathlib import Path
 import subprocess
 import tempfile
+import re
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from ncm_packet_framing import completed_transfers
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / 'build/android-kernel-src'
@@ -120,12 +124,13 @@ struct sunxi_udc_ep { u8 bEndpointAddress,bmAttributes; struct { unsigned maxpac
 static struct { int usb_bsp_hdle; } g_sunxi_udc_io;
 static int g_write_debug,busy,done,oldindex,writes;
 static unsigned char fifo[64];
+static unsigned packet_lengths[16];
 static u8 USBC_GetActiveEp(int h) { return oldindex; }
 static void USBC_SelectActiveEp(int h,u8 i) { oldindex=i; }
 static void *USBC_SelectFIFO(int h,u32 i) { return fifo; }
 static u32 USBC_Dev_IsWriteDataReady(int h,int ep) { return busy; }
 static void USBC_WritePacket(int h,void *f,unsigned len,void *buf) {
- assert(!busy); memcpy(f,buf,len); writes++;
+ assert(!busy); packet_lengths[writes] = len; memcpy(f,buf,len); writes++;
 }
 static int USBC_Dev_WriteDataStatus(int h,int ep,int last) { busy=1; return 0; }
 static void sunxi_udc_done(struct sunxi_udc_ep *ep,struct sunxi_udc_request *r,int status) { done++; }
@@ -133,7 +138,7 @@ static void sunxi_udc_done(struct sunxi_udc_ep *ep,struct sunxi_udc_request *r,i
 PIO_TEST = r'''
 int main(void) {
  unsigned char speed[16],connect[8]; memset(speed,0x2a,16); memset(connect,1,8);
- struct sunxi_udc_ep ep={.bEndpointAddress=0x84,.bmAttributes=3,.ep={16}};
+ struct sunxi_udc_ep ep={.bEndpointAddress=0x84,.bmAttributes=3,.ep={NCM_NOTIFY_MAXPACKET}};
  struct sunxi_udc_request r={.req={.length=16,.buf=speed}};
  assert(pio_write_fifo(&ep,&r)==0 && busy && done==0 && writes==1);
  // A busy FIFO cannot be overwritten or reported consumed.
@@ -145,24 +150,58 @@ int main(void) {
  assert(!memcmp(fifo,connect,8)); busy=0;
  assert(pio_write_fifo(&ep,&r)==1 && done==2);
  puts("Actual sunxi PIO: 16/8 byte notifications, busy FIFO and ACK ownership PASS");
+ printf("PIO packets: %u,%u maxpacket=%u\n", packet_lengths[0], packet_lengths[1], NCM_NOTIFY_MAXPACKET);
 }
 '''
 
 
+def check_fifo_layout():
+    """Preprocess the actual vendor layout for H616 and an 8 KiB SoC in CI."""
+    header = (SOURCE / 'drivers/usb/sunxi_usb/include/sunxi_udc.h').read_text()
+    layout = header[re.search(r'static const char\s+ep0name', header).start():header.index('static const int ep_fifo_in')]
+    with tempfile.TemporaryDirectory(prefix='opi-fifo-layout-') as directory:
+        path = Path(directory) / 'layout.c'
+        path.write_text(layout)
+        for arch, limit, ep4, ep5 in [('SUN50IW9', 4096, 3584, False),
+                                       ('SUN50IW1', 8192, 5632, True)]:
+            text = subprocess.check_output(['cc', '-E', '-P', '-DCONFIG_ARCH_'+arch+'=1', str(path)], text=True)
+            entries = re.findall(r'\{(ep\w+),\s*(\d+),\s*(\d+),\s*([01])\}', text)
+            assert entries
+            end = 0
+            for name, address, size, double in entries:
+                address, size = int(address), int(size)
+                assert address >= end and address + size <= limit, (arch, name, address, size)
+                end = address + size  # table size includes both banks
+            assert next(int(a) for n,a,z,d in entries if n == 'ep4_int_name') == ep4
+            assert any(n == 'ep5in_bulk_name' for n,a,z,d in entries) == ep5
+            print(arch, 'actual FIFO table fits', limit, 'bytes; EP4 at', ep4, 'PASS')
+
+
 def main():
+    check_fifo_layout()
     ncm = (SOURCE / 'drivers/usb/gadget/function/f_ncm.c').read_text()
+    packet = int(re.search(r'#define\s+NCM_NOTIFY_MAXPACKET\s+(\d+)', ncm).group(1))
     ncm = ncm[ncm.index('static void ncm_notify_schedule'):ncm.index('static void ncm_ep0out_complete')]
     pio = (SOURCE / 'drivers/usb/sunxi_usb/udc/sunxi_udc.c').read_text()
     pio = pio[pio.index('static inline int sunxi_udc_write_packet'):pio.index('static int dma_write_fifo')]
     with tempfile.TemporaryDirectory(prefix='opi-ncm-harness-') as directory:
         for name, code in [('ncm', COMMON + NCM + ncm + NCM_TEST),
-                           ('pio', COMMON + PIO + pio + PIO_TEST)]:
+                           ('pio', COMMON + '\n#define NCM_NOTIFY_MAXPACKET ' + str(packet) + '\n' + PIO + pio + PIO_TEST)]:
             source = Path(directory) / (name + '.c')
             binary = source.with_suffix('')
             source.write_text(code)
             subprocess.run(['cc', '-std=gnu11', '-O1', '-g', '-fsanitize=address,undefined',
                             '-fno-omit-frame-pointer', str(source), '-o', str(binary)], check=True)
-            subprocess.run([str(binary)], check=True)
+            output = subprocess.check_output([str(binary)], text=True)
+            print(output, end='')
+            if name == 'pio':
+                match = re.search(r'PIO packets: (\d+),(\d+) maxpacket=(\d+)', output)
+                lengths = [int(match[1]), int(match[2])]
+                assert int(match[3]) == 32
+                for host_size in [16, 32, 64, 256]:
+                    assert completed_transfers(lengths, packet, host_size) == ([16, 8], 0)
+                assert completed_transfers(lengths, 16, 64) == ([24], 0)
+                print('Actual PIO packet lengths: separate host transfers at read sizes 16/32/64/256 PASS; old MPS16 coalescing scenario reproduced')
 
 
 if __name__ == '__main__':

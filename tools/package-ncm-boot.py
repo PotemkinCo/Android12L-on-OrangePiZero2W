@@ -31,6 +31,12 @@ native = sorted(str(p.relative_to(ROOT)) for p in (ROOT / 'tools/native').rglob(
 for host in ['Linux-x86_64', 'Darwin-arm64', 'Darwin-x86_64']:
     if not (ROOT / 'tools/native' / host / 'ncm-ep0').is_file():
         raise ValueError('Missing self-contained EP0 helper: ' + host)
+receipt = json.loads((target / 'kernel-usbnet-clang12-build/build-receipt.json').read_text())
+compiled_notify = receipt.get('notification_descriptors')
+if not compiled_notify or any(v['maxpacket'] != 32 for v in compiled_notify.values()):
+    raise ValueError('Compiled NCM short-packet notification descriptors were not verified')
+manifest['ncm_notification_descriptors'] = compiled_notify
+manifest['ncm_notification_framing'] = '32-byte endpoint; 16-byte SPEED_CHANGE and 8-byte CONNECTION are short packets; hardware acceptance pending'
 manifest.update(baseline_release='v0.1.0', disk_image_modified=False,
                 build_commit=os.environ.get('GITHUB_SHA', subprocess.check_output(
                     ['git', 'rev-parse', 'HEAD'], text=True).strip()),
