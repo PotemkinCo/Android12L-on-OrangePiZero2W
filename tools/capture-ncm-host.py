@@ -16,6 +16,8 @@ import signal
 import threading
 import time
 
+STOP = threading.Event()
+
 FIELDS = ('IOLinkStatus', 'IOLinkSpeed', 'IOActiveMedium', 'IOLinkActiveCount', 'BSD Name', 'IOBSDName', 'IORegistryEntryID', 'IORegistryEntryName')
 
 
@@ -99,11 +101,13 @@ def main():
                     threads.append(thread)
             except OSError as error:
                 out.write(json.dumps(dict(log_stream_error=str(error))) + '\n')
-            while time.monotonic() < deadline:
+            while not STOP.is_set() and time.monotonic() < deadline:
                 sample = dict(host_utc_ns=time.time_ns(), host_monotonic_ns=time.monotonic_ns(),
                               drivers={}, interfaces={}, host_interrupt_bytes_verified=False)
                 names = set()
                 for driver in ['AppleUSBNCMControl', 'AppleUSBNCMData']:
+                    if STOP.is_set():
+                        break
                     status, data = command(['/usr/sbin/ioreg', '-a', '-r', '-c', driver])
                     try:
                         rows, found = summarize(plistlib.loads(data))
@@ -112,13 +116,15 @@ def main():
                     except (ValueError, plistlib.InvalidFileException):
                         sample['drivers'][driver] = status
                 for name in sorted(names):
+                    if STOP.is_set():
+                        break
                     sample['interfaces'][name] = dict(ifconfig=command(['/sbin/ifconfig', name])[0],
                                                      netstat=command(['/usr/sbin/netstat', '-I', name, '-n', '-b'])[0])
                 sample['log_stream_returncode'] = log.poll() if log else None
                 sample['log_stream_limit_reached'] = limit_reached.is_set()
                 out.write(json.dumps(sample) + '\n')
                 out.flush()
-                time.sleep(min(args.interval, max(0, deadline - time.monotonic())))
+                STOP.wait(min(args.interval, max(0, deadline - time.monotonic())))
         finally:
             if log and log.poll() is None:
                 log.terminate()
@@ -136,7 +142,7 @@ def main():
 
 
 def terminate_capture(signum, frame):
-    raise SystemExit(0)
+    STOP.set()
 
 
 if __name__ == '__main__':

@@ -168,7 +168,7 @@ def main():
     finally:
         if host_capture is not None and host_capture.poll() is None:
             host_capture.terminate()
-            host_capture.wait(timeout=10)
+            host_capture.wait(timeout=15)
         if live_logger is not None and live_logger.poll() is None:
             live_logger.terminate()
             live_logger.wait(timeout=5)
