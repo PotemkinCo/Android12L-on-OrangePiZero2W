@@ -32,7 +32,7 @@ if [[ $profile == cdc ]]; then
         --disable USB_G_SERIAL --enable USB_CDC_COMPOSITE
 elif [[ $profile == usbnet ]]; then
     build/android-kernel-src/scripts/config --file "$output_dir/.config" \
-        --disable USB_G_SERIAL --disable USB_CDC_COMPOSITE --enable USB_ETH \
+        --disable USB_G_SERIAL --disable USB_CDC_COMPOSITE --disable USB_G_NCM --enable USB_ETH \
         --disable USB_ETH_RNDIS --enable MACVLAN
 fi
 if $ncm; then

@@ -6,7 +6,8 @@ NCM patch. Kernel compilation runs entirely in Actions. Run it from the Actions
 page with **Run workflow**, or push the `macos-cdc-ncm` branch. Action revisions,
 release inputs and upstream source hashes are pinned; compiler files are checked
 against upstream Git blob IDs. Build timestamps and archive metadata are fixed.
-The Ubuntu runner and apt packages are not a hermetic toolchain snapshot, so
+Packaged payload checks and host CLI smoke checks run on macOS 15 and Linux
+runners, without USB access. The Ubuntu runner and apt packages are not a hermetic toolchain snapshot, so
 bit-for-bit reproducibility across future runner updates is not claimed.
 
 Download `android12l-macos-ncm-boot` from a successful run. It contains a tarball,
@@ -14,6 +15,11 @@ its SHA256SUMS and the generated userspace-manifest.json. The tarball has its ow
 SHA256SUMS for every packaged file. This is a **boot overlay**, without an Android
 disk. It is pending hardware validation on both macOS 15 and Linux; a successful
 CI run does not establish AppleUserNCM binding or interrupt delivery.
+
+The reported macOS 15 ECM failure is an inactive AppleUserECM link despite
+received frames, followed by the existing clean recovery to FEL. NCM is a
+candidate fix; switching protocols alone does not prove the interrupt IN path
+works on this controller.
 
 ## Use with the v0.1.0 runtime
 

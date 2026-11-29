@@ -1,0 +1,2 @@
+# Unified patch context includes a leading space before source indentation.
+*.patch -whitespace

@@ -22,6 +22,11 @@ config = (OUT / '.config').read_text()
 required = ['USB_G_NCM' if args.ncm else 'USB_ETH' if args.usbnet else 'USB_CDC_COMPOSITE', 'USB_SUNXI_HCI',
             'USB_SUNXI_USB_MANAGER', 'CFI_CLANG']
 if args.ncm:
+    dma_header = (ROOT / 'build/android-kernel-src/drivers/usb/sunxi_usb/udc/sunxi_udc_dma.h').read_text()
+    import re
+    dma_modes = re.findall(r'#define\s+is_udc_support_dma\(\)\s+(\d+)', dma_header)
+    if not dma_modes or set(dma_modes) != {'0'}:
+        raise ValueError('NCM requires the existing sunxi PIO workaround')
     required.append('USB_F_NCM')
     if 'CONFIG_USB_ETH=y\n' in config:
         raise ValueError('NCM must be the only Ethernet gadget')
@@ -66,6 +71,7 @@ for name, staged in [('Image', 'Image.' + profile), ('System.map', 'System.' + p
 receipt = {'compiler': 'Android Clang/LLD 12.0.7 r416183b1',
            'source_commit': '3a4a29414d558664847202f4d8919b8ab8bcf4a8',
            'source_patch_sha256': patch_sha256,
+           'ncm_patch_sha256': hashlib.sha256((ROOT / 'src/kernel-ncm.patch').read_bytes()).hexdigest() if args.ncm else None,
            'initcall_count': len(pointers), 'named_cfi_stubs': len(stubs),
            'status': 'build and layout checks passed; hardware verification pending',
            'files': {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()

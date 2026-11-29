@@ -146,3 +146,9 @@ the computer supplies the disk throughout the session.
 
 Original project code uses [Apache-2.0](LICENSE), except where file headers say
 otherwise. Third-party components retain their licenses: [notices](NOTICE.md).
+
+## Experimental macOS CDC-NCM build
+
+A separate [GitHub Actions NCM boot overlay](docs/macos-ncm.md) targets macOS
+AppleUserNCM with USB PID 0xefeb, reusing the v0.1.0 Android disk. It is pending
+macOS and Linux hardware validation. The v0.1.0 ECM release is unchanged.

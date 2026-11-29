@@ -9,3 +9,5 @@ __pycache__/
 /tools/clang12/
 /tools/native/
 /tools/sunxi-tools-source/sunxi-fel
+/dist/
+/downloads/
