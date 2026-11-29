@@ -10,14 +10,26 @@ import struct
 ROOT = Path(__file__).resolve().parent.parent
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--usbnet', action='store_true', help='stage the Ethernet-only kernel')
+parser.add_argument('--ncm', action='store_true', help='stage NCM using the portable usbnet payload paths')
 args = parser.parse_args()
+if args.ncm:
+    args.usbnet = True
 profile = 'usbnet' if args.usbnet else 'cdc'
 OUT = ROOT / 'build' / ('android-kernel-' + profile + '-out')
 TARGET = ROOT / 'prepared/android/arm64'
 image = (OUT / 'arch/arm64/boot/Image').read_bytes()
 config = (OUT / '.config').read_text()
-required = ['USB_ETH' if args.usbnet else 'USB_CDC_COMPOSITE', 'USB_SUNXI_HCI',
+required = ['USB_G_NCM' if args.ncm else 'USB_ETH' if args.usbnet else 'USB_CDC_COMPOSITE', 'USB_SUNXI_HCI',
             'USB_SUNXI_USB_MANAGER', 'CFI_CLANG']
+if args.ncm:
+    dma_header = (ROOT / 'build/android-kernel-src/drivers/usb/sunxi_usb/udc/sunxi_udc_dma.h').read_text()
+    import re
+    dma_modes = re.findall(r'#define\s+is_udc_support_dma\(\)\s+(\d+)', dma_header)
+    if not dma_modes or set(dma_modes) != {'0'}:
+        raise ValueError('NCM requires the existing sunxi PIO workaround')
+    required.append('USB_F_NCM')
+    if 'CONFIG_USB_ETH=y\n' in config:
+        raise ValueError('NCM must be the only Ethernet gadget')
 if not args.usbnet:
     required.append('U_SERIAL_CONSOLE')
 for name in required:
@@ -37,7 +49,7 @@ stubs = [value for name, value in symbols.items() if name.endswith('.cfi_jt')]
 if not stubs or not pointers or any(not symbols['_text'] <= value < symbols['_etext']
                                     for value in stubs + list(pointers)):
     raise ValueError('CFI stubs or initcall pointers outside permanent text')
-patch_sha256 = hashlib.sha256((TARGET.parent / 'patches/usb-boot-kernel.patch').read_bytes()).hexdigest()
+patch_sha256 = hashlib.sha256((ROOT / 'src/kernel.patch').read_bytes()).hexdigest()
 
 
 def copy_if_changed(source, destination):
@@ -59,6 +71,7 @@ for name, staged in [('Image', 'Image.' + profile), ('System.map', 'System.' + p
 receipt = {'compiler': 'Android Clang/LLD 12.0.7 r416183b1',
            'source_commit': '3a4a29414d558664847202f4d8919b8ab8bcf4a8',
            'source_patch_sha256': patch_sha256,
+           'ncm_patch_sha256': hashlib.sha256((ROOT / 'src/kernel-ncm.patch').read_bytes()).hexdigest() if args.ncm else None,
            'initcall_count': len(pointers), 'named_cfi_stubs': len(stubs),
            'status': 'build and layout checks passed; hardware verification pending',
            'files': {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()

@@ -17,6 +17,7 @@ TARGET = ROOT / 'prepared/android/arm64'
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--trace-nbd', action='store_true', help='include the instrumented storage attachment client')
 parser.add_argument('--live-kmsg', action='store_true', help='forward new kernel messages to the USB host on UDP6666')
+parser.add_argument('--ncm', action='store_true', help='use CDC-NCM instead of the default Linux ECM gadget')
 args = parser.parse_args()
 client = ROOT / 'prepared/storage' / ('nbd-reverse-client-trace' if args.trace_nbd else 'nbd-reverse-client')
 spec = importlib.util.spec_from_file_location('storage_builder', ROOT / 'tools/build-storage-boot.py')
@@ -36,7 +37,7 @@ if args.live_kmsg:
 config = (TARGET / 'kernel-usbnet.config').read_text()
 if ' opi_recovery_init' not in (TARGET / 'System.usbnet.map').read_text():
     raise ValueError('Stage the recovery-capable USB kernel before preparing Android')
-for name in ['USB_ETH', 'USB_SUNXI_HCI', 'USB_SUNXI_USB_MANAGER', 'BLK_DEV_NBD',
+for name in ['USB_G_NCM' if args.ncm else 'USB_ETH', 'USB_SUNXI_HCI', 'USB_SUNXI_USB_MANAGER', 'BLK_DEV_NBD',
              'SWAP', 'ZRAM', 'ZSMALLOC']:
     if f'CONFIG_{name}=y\n' not in config:
         raise ValueError('Required built-in userspace-boot driver missing: ' + name)
@@ -85,6 +86,8 @@ params = ('console=null mem=1024M '
           'androidboot.vbmeta.device_state=unlocked androidboot.flash.locked=0 '
           'androidboot.serialno=OPiZero2WUSB androidboot.opi_usb_boot=1 '
           'firmware_class.path=/vendor/etc/firmware buildvariant=userdebug nokaslr opi_diag opi_recovery')
+if args.ncm:
+    params = params.replace('g_ether.', 'g_ncm.').replace('0xefea', '0xefeb').replace('OrangePi-Android-USB ', 'OrangePi-Android-USB-NCM ')
 if args.live_kmsg:
     params += ' opi_live_kmsg=1'
 text = (f'setenv bootargs {params}\n'
@@ -120,6 +123,9 @@ files = ['Image.usbnet', 'System.usbnet.map', 'kernel-usbnet.config', 'vendor-an
 paths = ['prepared/android/arm64/' + name for name in files]
 paths += ['prepared/bootloader/u-boot-watchdog-safe.bin', 'prepared/linux/boot-usb.uEnv']
 manifest = {'files': {n: hashlib.sha256((ROOT / n).read_bytes()).hexdigest() for n in paths},
+            'usb_gadget': 'ncm' if args.ncm else 'ecm',
+            'usb_product_id': '0xefeb' if args.ncm else '0xefea',
+            'hardware_validation': 'pending',
             'instrumented_nbd_client': args.trace_nbd,
             'root_disk_tcp_port': 5555, 'adb_tcp_port': 5555,
             'storage_lifetime_guard': 'Android12 SockDiag ADB-port exception for root-owned sockets',
