@@ -357,8 +357,7 @@ failed tests used FIFO=5632 with the same notification payloads and endpoint
 maximum packet size. This establishes the misplaced FIFO as the link defect;
 changing NCM negotiation, notification order or host settings was unnecessary.
 
-[Actions run 46275913010](https://github.com/botherer-from-hell/Android12L-on-OrangePiZero2W/actions/runs/46275913010)
-passed all seven jobs. Kernel compilation, the actual C harnesses, module ABI
+Actions run `46275913010` passed all seven jobs. Kernel compilation, the actual C harnesses, module ABI
 verification and packaging ran in Actions. The downloaded archive and its
 inner payload checksums passed; independent compiled-image inspection confirmed
 the seven-entry FIFO table and EP4 address. The tested archive SHA256 was
