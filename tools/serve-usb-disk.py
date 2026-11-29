@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import signal
 import stat
 import struct
 import sys
@@ -123,7 +124,10 @@ def serve(image, host, port, wait=0, source_address=None, progress_seconds=0, tr
                 os.fsync(fd)
                 print(json.dumps({"status": "closed", "counts": dict(counts)}), flush=True)
     finally:
-        os.close(fd)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
 
 def main():
@@ -148,7 +152,14 @@ def main():
           args.progress_seconds, args.trace_requests)
 
 
+def terminate_server(signum, frame):
+    # Detached launches may inherit SIGINT=ignore. TERM must unwind the socket
+    # and fsync/close the owned disk before releasing its lock.
+    raise SystemExit(0)
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, terminate_server)
     try:
         main()
     except (OSError, ValueError) as failure:
