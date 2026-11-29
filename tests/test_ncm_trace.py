@@ -43,3 +43,22 @@ class TraceTests(unittest.TestCase):
     def test_no_retention_not_reported_as_success(self):
         with self.assertRaisesRegex(ValueError, 'No retained'):
             decode(bytes(SIZE))
+
+
+class DescriptorTests(unittest.TestCase):
+    @staticmethod
+    def descriptor(packet_size=16):
+        body = (bytes([9,4,0,0,1,2,13,0,0]) + bytes([7,5,0x84,3,packet_size,0,9]) +
+                bytes([9,4,1,0,0,10,0,1,0]) + bytes([9,4,1,1,2,10,0,1,0]) +
+                bytes([7,5,0x81,2,0,2,0]) + bytes([7,5,0x01,2,0,2,0]))
+        return bytes([9,2,len(body)+9,0,2,1,0,0xc0,1]) + body
+
+    def test_control_data_alts_and_notification_endpoint(self):
+        from ncm_trace import configuration
+        self.assertTrue(configuration(self.descriptor())['ncm_shape_valid'])
+        self.assertFalse(configuration(self.descriptor(8))['ncm_shape_valid'])
+
+    def test_truncated_config_rejected(self):
+        from ncm_trace import configuration
+        with self.assertRaises(ValueError):
+            configuration(self.descriptor()[:-1])

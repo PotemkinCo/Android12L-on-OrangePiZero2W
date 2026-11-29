@@ -128,6 +128,9 @@ paths = ['prepared/android/arm64/' + name for name in files]
 paths += ['prepared/bootloader/u-boot-watchdog-safe.bin', 'prepared/linux/boot-usb.uEnv']
 manifest = {'files': {n: hashlib.sha256((ROOT / n).read_bytes()).hexdigest() for n in paths},
             'usb_gadget': 'ncm' if args.ncm else 'ecm',
+            'ncm_flight_recorder': {'version': 1, 'physical_address': '0x4f910000', 'bytes': 65536,
+                                    'vendor_request': '0xc0/0x5a index=0x4f50',
+                                    'warm_reset_retention': 'hardware verification pending'} if args.ncm else None,
             'usb_product_id': '0xefeb' if args.ncm else '0xefea',
             'hardware_validation': 'pending',
             'instrumented_nbd_client': args.trace_nbd,

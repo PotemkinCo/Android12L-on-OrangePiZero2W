@@ -95,5 +95,6 @@ jobs:
           python3 tools/start-android-usb.py --help
           python3 tools/stop-android-usb.py --help
           python3 tools/serve-usb-disk.py --help
+          python3 tools/read-ncm-trace.py --help
           python3 -m compileall -q tools
           bash -n tools/host-sunxi-fel.sh tools/boot-usb-android-diagnostic.sh

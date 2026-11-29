@@ -21,7 +21,7 @@
  	atomic_t			notify_count;
  	bool				is_open;
  
-@@ -538,119 +543,95 @@
+@@ -538,119 +543,96 @@
  	ncm->port.fixed_in_len = NTB_DEFAULT_IN_SIZE;
  }
  
@@ -201,8 +201,9 @@
 +	struct f_ncm *ncm = req->context;
 +	unsigned long flags;
 +	spin_lock_irqsave(&ncm->lock, flags);
-+	opi_usb_trace("notify complete state=%u status=%d actual=%u length=%u",
-+		ncm->inflight_state, req->status, req->actual, req->length);
++	opi_usb_trace("notify complete state=%u status=%d actual=%u length=%u bytes=%*phN",
++		ncm->inflight_state, req->status, req->actual, req->length,
++		min_t(unsigned, req->length, 16), req->buf);
 +	atomic_set(&ncm->notify_count, 0);
 +	if (!req->status && req->actual == req->length) {
 +		if (ncm->inflight_state == NCM_NOTIFY_SPEED)
@@ -225,7 +226,7 @@
  }
  
  static void ncm_ep0out_complete(struct usb_ep *ep, struct usb_request *req)
-@@ -667,6 +648,7 @@
+@@ -667,6 +649,7 @@
  		goto invalid;
  	}
  
@@ -233,7 +234,7 @@
  	in_size = get_unaligned_le32(req->buf);
  	if (in_size < USB_CDC_NCM_NTB_MIN_IN_SIZE ||
  	    in_size > le32_to_cpu(ntb_parameters.dwNtbInMaxSize)) {
-@@ -693,6 +675,7 @@
+@@ -693,6 +676,7 @@
  	u16			w_value = le16_to_cpu(ctrl->wValue);
  	u16			w_length = le16_to_cpu(ctrl->wLength);
  
@@ -241,7 +242,7 @@
  	/*
  	 * composite driver infrastructure handles everything except
  	 * CDC class messages; interface activation uses set_alt().
-@@ -844,6 +827,7 @@
+@@ -844,6 +828,7 @@
  	ncm->ndp_sign = ncm->parser_opts->ndp_sign |
  		(ncm->is_crc ? NCM_NDP_HDR_CRC : 0);
  
@@ -249,7 +250,7 @@
  	/* respond with data transfer or status phase? */
  	if (value >= 0) {
  		DBG(cdev, "ncm req%02x.%02x v%04x i%04x l%d\n",
-@@ -867,13 +851,20 @@
+@@ -867,13 +852,20 @@
  {
  	struct f_ncm		*ncm = func_to_ncm(f);
  	struct usb_composite_dev *cdev = f->config->cdev;
@@ -271,7 +272,7 @@
  		usb_ep_disable(ncm->notify);
  
  		if (!(ncm->notify->desc)) {
-@@ -881,13 +872,23 @@
+@@ -881,13 +873,23 @@
  			if (config_ep_by_speed(cdev->gadget, f, ncm->notify))
  				goto fail;
  		}
@@ -296,7 +297,7 @@
  		if (ncm->port.in_ep->enabled) {
  			DBG(cdev, "reset ncm\n");
  			ncm->timer_stopping = true;
-@@ -925,15 +926,17 @@
+@@ -925,15 +927,17 @@
  			ncm->port.cdc_filter = DEFAULT_FILTER;
  			DBG(cdev, "activate ncm\n");
  			net = gether_connect(&ncm->port);
@@ -316,7 +317,7 @@
  	} else
  		goto fail;
  
-@@ -1354,6 +1357,15 @@
+@@ -1354,6 +1358,15 @@
  	struct f_ncm		*ncm = func_to_ncm(f);
  	struct usb_composite_dev *cdev = f->config->cdev;
  
@@ -332,7 +333,7 @@
  	DBG(cdev, "ncm deactivated\n");
  
  	if (ncm->port.in_ep->enabled) {
-@@ -1392,24 +1404,30 @@
+@@ -1392,24 +1405,30 @@
  {
  	struct f_ncm		*ncm = func_to_ncm(&geth->func);
  
@@ -367,7 +368,7 @@
  }
  
  /*-------------------------------------------------------------------------*/
-@@ -1676,6 +1694,11 @@
+@@ -1676,6 +1695,11 @@
  {
  	struct f_ncm *ncm = func_to_ncm(f);
  
@@ -379,7 +380,7 @@
  	DBG(c->cdev, "ncm unbind\n");
  
  	hrtimer_cancel(&ncm->task_timer);
-@@ -1721,6 +1744,7 @@
+@@ -1721,6 +1745,7 @@
  	ncm_string_defs[STRING_MAC_IDX].s = ncm->ethaddr;
  
  	spin_lock_init(&ncm->lock);
@@ -480,6 +481,15 @@
  
  	if (g_irq_debug) {
  		DMSG_INFO("\nirq: %02x,tx_irq=%02x,rx_irq=%02x, dma_irq:%x\n",
+@@ -2168,7 +2211,7 @@
+ 	u32 ts_type   = 0;
+ 	u32 fifo_size = 0;
+ 	u8  double_fifo = 0;
+-	int i = 0;
++	int i = 0, ret = 0;
+ 
+ 	if (_ep == NULL || desc == NULL) {
+ 		DMSG_PANIC("ERR: invalid argment\n");
 @@ -2212,6 +2255,7 @@
  	ep->desc = desc;
  	ep->halted = 0;
@@ -488,7 +498,46 @@
  
  	/* ep_type */
  	if ((ep->bEndpointAddress) & USB_DIR_IN) { /* tx */
-@@ -2308,6 +2352,7 @@
+@@ -2237,6 +2281,7 @@
+ 	default:
+ 		DMSG_PANIC("err: usbd_ep_enable, unknown ep type(%d)\n",
+ 			(desc->bmAttributes & USB_ENDPOINT_XFERTYPE_MASK));
++		ret = -EINVAL;
+ 		goto end;
+ 	}
+ 
+@@ -2262,12 +2307,14 @@
+ 
+ 	if (i >= SW_UDC_ENDPOINTS) {
+ 		DMSG_PANIC("err: usbd_ep_enable, config fifo failed\n");
++		ret = -EINVAL;
+ 		goto end;
+ 	}
+ 
+ 	/* check fifo size */
+ 	if ((_ep->maxpacket & 0x7ff) > fifo_size) {
+ 		DMSG_PANIC("err: usbd_ep_enable, fifo size is too small\n");
++		ret = -EINVAL;
+ 		goto end;
+ 	}
+ 
+@@ -2276,6 +2323,7 @@
+ 		if (((_ep->maxpacket & 0x7ff) * 2) > fifo_size) {
+ 			DMSG_PANIC("err: usbd_ep_enable, it is double fifo, ");
+ 			DMSG_PANIC("but fifo size is too small\n");
++			ret = -EINVAL;
+ 			goto end;
+ 		}
+ 
+@@ -2285,6 +2333,7 @@
+ 
+ 	if (!is_peripheral_active()) {
+ 		DMSG_INFO_UDC("usbd_ep_enable, usb device is not active\n");
++		ret = -ESHUTDOWN;
+ 		goto end;
+ 	}
+ 
+@@ -2308,12 +2357,20 @@
  		USBC_Dev_IsoUpdateEnable(g_sunxi_udc_io.usb_bsp_hdle);
  
  	USBC_INT_EnableEp(g_sunxi_udc_io.usb_bsp_hdle, ep_type, ep->num);
@@ -496,7 +545,20 @@
  
  	USBC_SelectActiveEp(g_sunxi_udc_io.usb_bsp_hdle, old_ep_index);
  
-@@ -2323,6 +2368,8 @@
+ end:
++	if (ret) {
++		ep->desc = NULL;
++		ep->halted = 1;
++		opi_usb_trace("ep enable failed addr=%x result=%d", desc->bEndpointAddress, ret);
++	}
+ 	spin_unlock_irqrestore(&ep->dev->lock, flags);
+ 
++	if (ret)
++		return ret;
+ 	sunxi_udc_set_halt(_ep, 0);
+ 	return 0;
+ }
+@@ -2323,6 +2380,8 @@
  	struct sunxi_udc_ep *ep = NULL;
  	u32 old_ep_index = 0;
  	unsigned long flags = 0;
@@ -505,7 +567,7 @@
  
  	if (!_ep) {
  		DMSG_PANIC("ERR: invalid argment\n");
-@@ -2483,6 +2530,8 @@
+@@ -2483,6 +2542,8 @@
  	}
  
  	list_add_tail(&req->queue, &ep->queue);
@@ -550,7 +612,23 @@
  // SPDX-License-Identifier: GPL-2.0+
  /*
   * u_ether.c -- Ethernet-over-USB link layer utilities for Gadget stack
-@@ -1094,6 +1095,7 @@
+@@ -625,6 +626,7 @@
+ 	struct eth_dev	*dev = netdev_priv(net);
+ 	struct gether	*link;
+ 
++	opi_usb_trace("netdev open name=%s carrier=%u", net->name, netif_carrier_ok(net));
+ 	DBG(dev, "%s\n", __func__);
+ 	if (netif_carrier_ok(dev->net))
+ 		eth_start(dev, GFP_KERNEL);
+@@ -643,6 +645,7 @@
+ 	struct eth_dev	*dev = netdev_priv(net);
+ 	unsigned long	flags;
+ 
++	opi_usb_trace("netdev close name=%s carrier=%u", net->name, netif_carrier_ok(net));
+ 	VDBG(dev, "%s\n", __func__);
+ 	netif_stop_queue(net);
+ 
+@@ -1094,6 +1097,7 @@
  		}
  		spin_unlock(&dev->lock);
  
@@ -558,7 +636,7 @@
  		netif_carrier_on(dev->net);
  		if (netif_running(dev->net))
  			eth_start(dev, GFP_ATOMIC);
-@@ -1136,6 +1138,7 @@
+@@ -1136,6 +1140,7 @@
  	DBG(dev, "%s\n", __func__);
  
  	netif_stop_queue(dev->net);
