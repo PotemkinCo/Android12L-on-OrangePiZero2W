@@ -115,10 +115,13 @@ def main():
         print('Disk server started. Waiting for Android control; USB DHCP must assign ' + HOST + '.', flush=True)
         deadline = time.monotonic() + args.control_timeout
         control_verified = False
+        next_link_report = time.monotonic() + 15
+        trace_attempted = False
         with (logs / 'portable-android-control.log').open('a') as output:
             while time.monotonic() < deadline:
                 if server.poll() is not None:
-                    raise RuntimeError('Disk server exited; inspect portable-android-disk.log')
+                    detail = (logs / 'portable-android-disk.log').read_text(errors='replace').splitlines()[-4:]
+                    raise RuntimeError('Disk server exited: ' + ' | '.join(detail))
                 if host_usb_address_ready():
                     script = 'confirm-android-ready.sh' if control_verified else 'confirm-android-control.sh'
                     result = subprocess.run([sys.executable, str(ROOT / 'tools/usb-net-command.py'),
@@ -136,6 +139,23 @@ def main():
                             print('Android boot completed. Disk server PID ' + str(server.pid) +
                                   ' remains running. ADB target: ' + BOARD + ':5555', flush=True)
                             return
+                if not host_usb_address_ready() and time.monotonic() >= next_link_report:
+                    print('USB DHCP address 192.168.246.1 is absent; NBD cannot bind its source address.',
+                          file=sys.stderr, flush=True)
+                    next_link_report = time.monotonic() + 30
+                    if manifest.get('usb_gadget') == 'ncm' and not trace_attempted:
+                        trace_attempted = True
+                        with (logs / 'ncm-live-capture.log').open('w') as trace_log:
+                            try:
+                                result = subprocess.run([sys.executable, str(ROOT / 'tools/read-ncm-trace.py'),
+                                                         '--output', str(logs / 'ncm-live-trace.json')],
+                                                        cwd=ROOT, stdout=trace_log, stderr=subprocess.STDOUT,
+                                                        timeout=12)
+                                print('Network-independent EP0 trace capture ' +
+                                      ('saved.' if result.returncode == 0 else 'unavailable; see logs/ncm-live-capture.log.'),
+                                      file=sys.stderr, flush=True)
+                            except subprocess.TimeoutExpired:
+                                print('EP0 trace capture timed out; watchdog recovery remains enabled.', file=sys.stderr, flush=True)
                 time.sleep(2)
         raise RuntimeError('Android control did not verify within the configured wait')
     finally:

@@ -150,5 +150,5 @@ otherwise. Third-party components retain their licenses: [notices](NOTICE.md).
 ## Experimental macOS CDC-NCM build
 
 A separate [GitHub Actions NCM boot overlay](docs/macos-ncm.md) targets macOS
-AppleUserNCM with USB PID 0xefeb, reusing the v0.1.0 Android disk. It is pending
+AppleUSBNCMControl/AppleUSBNCMData with USB PID 0xefeb, reusing the v0.1.0 Android disk. It is pending
 macOS and Linux hardware validation. The v0.1.0 ECM release is unchanged.

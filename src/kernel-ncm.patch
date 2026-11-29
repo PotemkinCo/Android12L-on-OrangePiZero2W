@@ -1,41 +1,278 @@
 --- a/drivers/usb/gadget/function/f_ncm.c
 +++ b/drivers/usb/gadget/function/f_ncm.c
-@@ -598,10 +598,14 @@
- 	 * so unlocking
- 	 */
- 	spin_unlock(&ncm->lock);
-+	pr_info("opi_ncm: notify submit ep=%s type=%02x value=%u\n",
-+		ncm->notify->name, event->bNotificationType,
-+		le16_to_cpu(event->wValue));
- 	status = usb_ep_queue(ncm->notify, req, GFP_ATOMIC);
- 	spin_lock(&ncm->lock);
- 	if (status < 0) {
- 		atomic_dec(&ncm->notify_count);
-+		pr_warn("opi_ncm: notify queue failed=%d\n", status);
- 		DBG(cdev, "notify --> %d\n", status);
- 	}
- }
-@@ -632,6 +636,8 @@
- 	struct usb_cdc_notification	*event = req->buf;
+@@ -17,6 +17,8 @@
+ #include <linux/device.h>
+ #include <linux/etherdevice.h>
+ #include <linux/crc32.h>
++#include <linux/workqueue.h>
++#include <linux/opi_usb_trace.h>
  
- 	spin_lock(&ncm->lock);
-+	pr_info("opi_ncm: notify completion type=%02x status=%d actual=%u\n",
-+		event->bNotificationType, req->status, req->actual);
- 	switch (req->status) {
- 	case 0:
- 		VDBG(cdev, "Notification %02x sent\n",
-@@ -867,7 +873,9 @@
+ #include <linux/usb/cdc.h>
+ 
+@@ -52,7 +54,10 @@
+ 
+ 	struct usb_ep			*notify;
+ 	struct usb_request		*notify_req;
+-	u8				notify_state;
++	struct delayed_work notify_work;
++	bool notify_enabled, data_active, pending_speed, pending_connect;
++	u8 inflight_state, notify_retries;
++	u32 notify_generation, submit_generation;
+ 	atomic_t			notify_count;
+ 	bool				is_open;
+ 
+@@ -538,119 +543,96 @@
+ 	ncm->port.fixed_in_len = NTB_DEFAULT_IN_SIZE;
+ }
+ 
+-/*
+- * Context: ncm->lock held
++/* Only the worker submits requests. Completion never resubmits synchronously.
++ * Pending CONNECT is not displaced by repeated open/alt/speed events.
+  */
+-static void ncm_do_notify(struct f_ncm *ncm)
+-{
+-	struct usb_request		*req = ncm->notify_req;
+-	struct usb_cdc_notification	*event;
+-	struct usb_composite_dev	*cdev = ncm->port.func.config->cdev;
+-	__le32				*data;
+-	int				status;
+-
+-	/* notification already in flight? */
+-	if (atomic_read(&ncm->notify_count))
+-		return;
+-
+-	event = req->buf;
+-	switch (ncm->notify_state) {
+-	case NCM_NOTIFY_NONE:
+-		return;
+-
+-	case NCM_NOTIFY_CONNECT:
++static void ncm_notify_schedule(struct f_ncm *ncm, unsigned int delay)
++{
++	if (ncm->notify_enabled && ncm->notify_retries < 5)
++		mod_delayed_work(system_wq, &ncm->notify_work, msecs_to_jiffies(delay));
++}
++static void ncm_notify(struct f_ncm *ncm)
++{
++	if (!ncm->pending_connect && !atomic_read(&ncm->notify_count))
++		ncm->pending_speed = true;
++	ncm->pending_connect = true;
++	ncm->notify_generation++;
++	ncm->notify_retries = 0;
++	ncm_notify_schedule(ncm, 0);
++}
++static void ncm_notify_worker(struct work_struct *work)
++{
++	struct f_ncm *ncm = container_of(to_delayed_work(work), struct f_ncm, notify_work);
++	struct usb_request *req = ncm->notify_req;
++	struct usb_cdc_notification *event = req->buf;
++	unsigned long flags;
++	int status;
++	spin_lock_irqsave(&ncm->lock, flags);
++	if (!ncm->notify_enabled || !ncm->notify->enabled ||
++	    atomic_read(&ncm->notify_count) || ncm->notify_retries >= 5 ||
++	    (!ncm->pending_speed && !ncm->pending_connect))
++		goto out;
++	ncm->inflight_state = ncm->pending_speed ? NCM_NOTIFY_SPEED : NCM_NOTIFY_CONNECT;
++	ncm->submit_generation = ncm->notify_generation;
++	memset(req->buf, 0, NCM_STATUS_BYTECOUNT);
++	event->bmRequestType = 0xa1;
++	event->wIndex = cpu_to_le16(ncm->ctrl_id);
++	req->zero = 0;
++	if (ncm->inflight_state == NCM_NOTIFY_SPEED) {
++		__le32 *data = req->buf + sizeof(*event);
++		event->bNotificationType = USB_CDC_NOTIFY_SPEED_CHANGE;
++		event->wLength = cpu_to_le16(8);
++		data[0] = data[1] = cpu_to_le32(ncm_bitrate(ncm->port.func.config->cdev->gadget));
++		req->length = NCM_STATUS_BYTECOUNT;
++	} else {
+ 		event->bNotificationType = USB_CDC_NOTIFY_NETWORK_CONNECTION;
+-		if (ncm->is_open)
+-			event->wValue = cpu_to_le16(1);
+-		else
+-			event->wValue = cpu_to_le16(0);
+-		event->wLength = 0;
+-		req->length = sizeof *event;
+-
+-		DBG(cdev, "notify connect %s\n",
+-				ncm->is_open ? "true" : "false");
+-		ncm->notify_state = NCM_NOTIFY_NONE;
+-		break;
+-
+-	case NCM_NOTIFY_SPEED:
+-		event->bNotificationType = USB_CDC_NOTIFY_SPEED_CHANGE;
+-		event->wValue = cpu_to_le16(0);
+-		event->wLength = cpu_to_le16(8);
+-		req->length = NCM_STATUS_BYTECOUNT;
+-
+-		/* SPEED_CHANGE data is up/down speeds in bits/sec */
+-		data = req->buf + sizeof *event;
+-		data[0] = cpu_to_le32(ncm_bitrate(cdev->gadget));
+-		data[1] = data[0];
+-
+-		DBG(cdev, "notify speed %d\n", ncm_bitrate(cdev->gadget));
+-		ncm->notify_state = NCM_NOTIFY_CONNECT;
+-		break;
+-	}
+-	event->bmRequestType = 0xA1;
+-	event->wIndex = cpu_to_le16(ncm->ctrl_id);
+-
+-	atomic_inc(&ncm->notify_count);
+-
+-	/*
+-	 * In double buffering if there is a space in FIFO,
+-	 * completion callback can be called right after the call,
+-	 * so unlocking
+-	 */
+-	spin_unlock(&ncm->lock);
+-	status = usb_ep_queue(ncm->notify, req, GFP_ATOMIC);
+-	spin_lock(&ncm->lock);
++		event->wValue = cpu_to_le16(ncm->is_open && ncm->data_active);
++		req->length = sizeof(*event);
++	}
++	opi_usb_trace("notify submit type=%02x value=%u index=%u len=%u bytes=%*phN",
++		event->bNotificationType, le16_to_cpu(event->wValue),
++		le16_to_cpu(event->wIndex), le16_to_cpu(event->wLength),
++		req->length, req->buf);
++	atomic_set(&ncm->notify_count, 1);
++	spin_unlock_irqrestore(&ncm->lock, flags);
++	status = usb_ep_queue(ncm->notify, req, GFP_KERNEL);
++	spin_lock_irqsave(&ncm->lock, flags);
++	opi_usb_trace("notify queue result=%d generation=%u", status, ncm->submit_generation);
+ 	if (status < 0) {
+-		atomic_dec(&ncm->notify_count);
+-		DBG(cdev, "notify --> %d\n", status);
+-	}
+-}
+-
+-/*
+- * Context: ncm->lock held
+- */
+-static void ncm_notify(struct f_ncm *ncm)
+-{
+-	/*
+-	 * NOTE on most versions of Linux, host side cdc-ethernet
+-	 * won't listen for notifications until its netdevice opens.
+-	 * The first notification then sits in the FIFO for a long
+-	 * time, and the second one is queued.
+-	 *
+-	 * If ncm_notify() is called before the second (CONNECT)
+-	 * notification is sent, then it will reset to send the SPEED
+-	 * notificaion again (and again, and again), but it's not a problem
+-	 */
+-	ncm->notify_state = NCM_NOTIFY_SPEED;
+-	ncm_do_notify(ncm);
+-}
+-
++		atomic_set(&ncm->notify_count, 0);
++		ncm->notify_retries++;
++		ncm_notify_schedule(ncm, 20U << ncm->notify_retries);
++	}
++out:
++	spin_unlock_irqrestore(&ncm->lock, flags);
++}
+ static void ncm_notify_complete(struct usb_ep *ep, struct usb_request *req)
+ {
+-	struct f_ncm			*ncm = req->context;
+-	struct usb_composite_dev	*cdev = ncm->port.func.config->cdev;
+-	struct usb_cdc_notification	*event = req->buf;
+-
+-	spin_lock(&ncm->lock);
+-	switch (req->status) {
+-	case 0:
+-		VDBG(cdev, "Notification %02x sent\n",
+-		     event->bNotificationType);
+-		atomic_dec(&ncm->notify_count);
+-		break;
+-	case -ECONNRESET:
+-	case -ESHUTDOWN:
+-		atomic_set(&ncm->notify_count, 0);
+-		ncm->notify_state = NCM_NOTIFY_NONE;
+-		break;
+-	default:
+-		DBG(cdev, "event %02x --> %d\n",
+-			event->bNotificationType, req->status);
+-		atomic_dec(&ncm->notify_count);
+-		break;
+-	}
+-	ncm_do_notify(ncm);
+-	spin_unlock(&ncm->lock);
++	struct f_ncm *ncm = req->context;
++	unsigned long flags;
++	spin_lock_irqsave(&ncm->lock, flags);
++	opi_usb_trace("notify complete state=%u status=%d actual=%u length=%u bytes=%*phN",
++		ncm->inflight_state, req->status, req->actual, req->length,
++		min_t(unsigned, req->length, 16), req->buf);
++	atomic_set(&ncm->notify_count, 0);
++	if (!req->status && req->actual == req->length) {
++		if (ncm->inflight_state == NCM_NOTIFY_SPEED)
++			ncm->pending_speed = false;
++		else if (ncm->submit_generation == ncm->notify_generation)
++			ncm->pending_connect = false;
++		ncm->notify_retries = 0;
++	} else if (req->status == -ESHUTDOWN || req->status == -ECONNRESET) {
++		/* No retry against a disabled endpoint. A new alt/open restarts. */
++		ncm->pending_speed = true;
++		ncm->pending_connect = true;
++		goto out;
++	} else {
++		ncm->notify_retries++;
++	}
++	if (ncm->pending_speed || ncm->pending_connect)
++		ncm_notify_schedule(ncm, req->status ? 20U << ncm->notify_retries : 0);
++out:
++	spin_unlock_irqrestore(&ncm->lock, flags);
+ }
+ 
+ static void ncm_ep0out_complete(struct usb_ep *ep, struct usb_request *req)
+@@ -667,6 +649,7 @@
+ 		goto invalid;
+ 	}
+ 
++	opi_usb_trace("ncm control OUT status=%d actual=%u bytes=%*phN", req->status, req->actual, min_t(unsigned, req->actual, 16), req->buf);
+ 	in_size = get_unaligned_le32(req->buf);
+ 	if (in_size < USB_CDC_NCM_NTB_MIN_IN_SIZE ||
+ 	    in_size > le32_to_cpu(ntb_parameters.dwNtbInMaxSize)) {
+@@ -693,6 +676,7 @@
+ 	u16			w_value = le16_to_cpu(ctrl->wValue);
+ 	u16			w_length = le16_to_cpu(ctrl->wLength);
+ 
++	opi_usb_trace("ncm setup type=%02x req=%02x value=%u index=%u len=%u", ctrl->bRequestType, ctrl->bRequest, w_value, w_index, w_length);
+ 	/*
+ 	 * composite driver infrastructure handles everything except
+ 	 * CDC class messages; interface activation uses set_alt().
+@@ -844,6 +828,7 @@
+ 	ncm->ndp_sign = ncm->parser_opts->ndp_sign |
+ 		(ncm->is_crc ? NCM_NDP_HDR_CRC : 0);
+ 
++	opi_usb_trace("ncm setup result=%d bytes=%*phN", value, value > 0 && (ctrl->bRequestType & USB_DIR_IN) ? min(value, 32) : 0, req->buf);
+ 	/* respond with data transfer or status phase? */
+ 	if (value >= 0) {
+ 		DBG(cdev, "ncm req%02x.%02x v%04x i%04x l%d\n",
+@@ -867,13 +852,20 @@
  {
  	struct f_ncm		*ncm = func_to_ncm(f);
  	struct usb_composite_dev *cdev = f->config->cdev;
 -
++	unsigned long flags;
 +	int status;
 +
-+	pr_info("opi_ncm: set_alt intf=%u alt=%u\n", intf, alt);
++	opi_usb_trace("ncm alt intf=%u alt=%u", intf, alt);
  	/* Control interface has only altsetting 0 */
  	if (intf == ncm->ctrl_id) {
  		if (alt != 0)
-@@ -881,7 +889,9 @@
+ 			goto fail;
+ 
+ 		DBG(cdev, "reset ncm control %d\n", intf);
++		spin_lock_irqsave(&ncm->lock, flags);
++		ncm->notify_enabled = false;
++		spin_unlock_irqrestore(&ncm->lock, flags);
++		cancel_delayed_work(&ncm->notify_work);
+ 		usb_ep_disable(ncm->notify);
+ 
+ 		if (!(ncm->notify->desc)) {
+@@ -881,13 +873,23 @@
  			if (config_ep_by_speed(cdev->gadget, f, ncm->notify))
  				goto fail;
  		}
@@ -43,14 +280,508 @@
 +		status = usb_ep_enable(ncm->notify);
 +		if (status)
 +			return status;
++		spin_lock_irqsave(&ncm->lock, flags);
++		ncm->notify_enabled = true;
++		ncm->pending_speed = true;
++		ncm_notify(ncm);
++		spin_unlock_irqrestore(&ncm->lock, flags);
  
  	/* Data interface has two altsettings, 0 and 1 */
  	} else if (intf == ncm->data_id) {
-@@ -1395,6 +1405,7 @@
+ 		if (alt > 1)
+ 			goto fail;
+ 
++		spin_lock_irqsave(&ncm->lock, flags);
++		ncm->data_active = false;
++		spin_unlock_irqrestore(&ncm->lock, flags);
+ 		if (ncm->port.in_ep->enabled) {
+ 			DBG(cdev, "reset ncm\n");
+ 			ncm->timer_stopping = true;
+@@ -925,15 +927,17 @@
+ 			ncm->port.cdc_filter = DEFAULT_FILTER;
+ 			DBG(cdev, "activate ncm\n");
+ 			net = gether_connect(&ncm->port);
++			opi_usb_trace("ncm gether_connect result=%ld", IS_ERR(net) ? PTR_ERR(net) : 0L);
+ 			if (IS_ERR(net))
+ 				return PTR_ERR(net);
+ 			ncm->netdev = net;
+ 			ncm->timer_stopping = false;
+ 		}
+ 
+-		spin_lock(&ncm->lock);
++		spin_lock_irqsave(&ncm->lock, flags);
++		ncm->data_active = alt == 1;
+ 		ncm_notify(ncm);
+-		spin_unlock(&ncm->lock);
++		spin_unlock_irqrestore(&ncm->lock, flags);
+ 	} else
+ 		goto fail;
+ 
+@@ -1354,6 +1358,15 @@
+ 	struct f_ncm		*ncm = func_to_ncm(f);
+ 	struct usb_composite_dev *cdev = f->config->cdev;
+ 
++	unsigned long flags;
++	spin_lock_irqsave(&ncm->lock, flags);
++	ncm->notify_enabled = false;
++	ncm->data_active = false;
++	ncm->pending_speed = true;
++	ncm->pending_connect = true;
++	spin_unlock_irqrestore(&ncm->lock, flags);
++	cancel_delayed_work(&ncm->notify_work);
++	opi_usb_trace("ncm disable");
+ 	DBG(cdev, "ncm deactivated\n");
+ 
+ 	if (ncm->port.in_ep->enabled) {
+@@ -1392,24 +1405,30 @@
+ {
+ 	struct f_ncm		*ncm = func_to_ncm(&geth->func);
+ 
++	unsigned long flags;
++
  	DBG(ncm->port.func.config->cdev, "%s\n", __func__);
  
- 	spin_lock(&ncm->lock);
-+	pr_info("opi_ncm: interface open\n");
+-	spin_lock(&ncm->lock);
++	spin_lock_irqsave(&ncm->lock, flags);
++	opi_usb_trace("ncm usb0 open");
  	ncm->is_open = true;
  	ncm_notify(ncm);
- 	spin_unlock(&ncm->lock);
+-	spin_unlock(&ncm->lock);
++	spin_unlock_irqrestore(&ncm->lock, flags);
+ }
+ 
+ static void ncm_close(struct gether *geth)
+ {
+ 	struct f_ncm		*ncm = func_to_ncm(&geth->func);
+ 
++	unsigned long flags;
++
+ 	DBG(ncm->port.func.config->cdev, "%s\n", __func__);
+ 
+-	spin_lock(&ncm->lock);
++	spin_lock_irqsave(&ncm->lock, flags);
++	opi_usb_trace("ncm usb0 close");
+ 	ncm->is_open = false;
+ 	ncm_notify(ncm);
+-	spin_unlock(&ncm->lock);
++	spin_unlock_irqrestore(&ncm->lock, flags);
+ }
+ 
+ /*-------------------------------------------------------------------------*/
+@@ -1676,6 +1695,11 @@
+ {
+ 	struct f_ncm *ncm = func_to_ncm(f);
+ 
++	unsigned long flags;
++	spin_lock_irqsave(&ncm->lock, flags);
++	ncm->notify_enabled = false;
++	spin_unlock_irqrestore(&ncm->lock, flags);
++	cancel_delayed_work_sync(&ncm->notify_work);
+ 	DBG(c->cdev, "ncm unbind\n");
+ 
+ 	hrtimer_cancel(&ncm->task_timer);
+@@ -1721,6 +1745,7 @@
+ 	ncm_string_defs[STRING_MAC_IDX].s = ncm->ethaddr;
+ 
+ 	spin_lock_init(&ncm->lock);
++	INIT_DELAYED_WORK(&ncm->notify_work, ncm_notify_worker);
+ 	ncm_reset_values(ncm);
+ 	ncm->port.ioport = netdev_priv(opts->net);
+ 	mutex_unlock(&opts->lock);
+--- a/drivers/usb/sunxi_usb/udc/sunxi_udc.c
++++ b/drivers/usb/sunxi_usb/udc/sunxi_udc.c
+@@ -1,3 +1,4 @@
++#include <linux/opi_usb_trace.h>
+ /*
+  * drivers/usb/sunxi_usb/udc/sunxi_udc.c
+  * (C) Copyright 2010-2015
+@@ -483,6 +484,8 @@
+ __acquires(ep->dev->lock)
+ {
+ 	unsigned halted = ep->halted;
++	if ((ep->bmAttributes & USB_ENDPOINT_XFERTYPE_MASK) == USB_ENDPOINT_XFER_INT)
++		opi_usb_trace("int done ep=%x status=%d actual=%u len=%u", ep->bEndpointAddress, status, req->req.actual, req->req.length);
+ 
+ 	if (g_queue_debug) {
+ 		DMSG_INFO("d: (%s, %p, %d, %d)\n\n\n", ep->ep.name,
+@@ -591,6 +594,24 @@
+ 	old_ep_index = USBC_GetActiveEp(g_sunxi_udc_io.usb_bsp_hdle);
+ 	USBC_SelectActiveEp(g_sunxi_udc_io.usb_bsp_hdle, idx);
+ 
++	if ((ep->bmAttributes & USB_ENDPOINT_XFERTYPE_MASK) == USB_ENDPOINT_XFER_INT &&
++	    (ep->bEndpointAddress & USB_DIR_IN)) {
++		u32 busy = USBC_Dev_IsWriteDataReady(g_sunxi_udc_io.usb_bsp_hdle, USBC_EP_TYPE_TX);
++		opi_usb_trace("int pio ep=%x busy=%u actual=%u length=%u", ep->bEndpointAddress, busy, req->req.actual, req->req.length);
++		if (busy) {
++			USBC_SelectActiveEp(g_sunxi_udc_io.usb_bsp_hdle, old_ep_index);
++			return 0;
++		}
++		/* The final packet was loaded by a prior call; TX IRQ and clear
++		 * TXPKTRDY now prove FIFO consumption. Never complete on fill.
++		 */
++		if (req->req.length && req->req.actual == req->req.length) {
++			opi_usb_trace("int fifo consumed ep=%x", ep->bEndpointAddress);
++			USBC_SelectActiveEp(g_sunxi_udc_io.usb_bsp_hdle, old_ep_index);
++			sunxi_udc_done(ep, req, 0);
++			return 1;
++		}
++	}
+ 	/* select fifo */
+ 	fifo_reg = USBC_SelectFIFO(g_sunxi_udc_io.usb_bsp_hdle, idx);
+ 
+@@ -631,6 +652,15 @@
+ 
+ 	USBC_SelectActiveEp(g_sunxi_udc_io.usb_bsp_hdle, old_ep_index);
+ 
++	if (ret && (ep->bmAttributes & USB_ENDPOINT_XFERTYPE_MASK) == USB_ENDPOINT_XFER_INT) {
++		sunxi_udc_done(ep, req, -EOVERFLOW);
++		return 1;
++	}
++	if ((ep->bmAttributes & USB_ENDPOINT_XFERTYPE_MASK) == USB_ENDPOINT_XFER_INT &&
++	    (ep->bEndpointAddress & USB_DIR_IN) && req->req.length) {
++		opi_usb_trace("int fifo loaded ep=%x count=%u actual=%u", ep->bEndpointAddress, count, req->req.actual);
++		return 0;
++	}
+ 	if (is_last) {
+ 		if (!idx) {  /* ep0 */
+ 			ep->dev->ep0state = EP0_IDLE;
+@@ -1161,6 +1191,8 @@
+ 	DMSG_DBG_UDC("ep0: bRequest = %d bRequestType %d wLength = %d\n",
+ 		crq->bRequest, crq->bRequestType, crq->wLength);
+ 
++	if (!(crq->bRequestType == 0xc0 && crq->bRequest == 0x5a && le16_to_cpu(crq->wIndex) == 0x4f50))
++		opi_usb_trace("udc setup state=%u speed=%u type=%02x req=%02x value=%u index=%u len=%u", dev->gadget.state, dev->gadget.speed, crq->bRequestType, crq->bRequest, le16_to_cpu(crq->wValue), le16_to_cpu(crq->wIndex), le16_to_cpu(crq->wLength));
+ 	/* cope with automagic for some standard requests. */
+ 	dev->req_std = ((crq->bRequestType & USB_TYPE_MASK)
+ 						== USB_TYPE_STANDARD);
+@@ -1619,7 +1651,16 @@
+ 			if (!USBC_Dev_IsWriteDataReady(
+ 						g_sunxi_udc_io.usb_bsp_hdle,
+ 						USBC_EP_TYPE_TX)) {
+-				sunxi_udc_write_fifo(ep, req);
++				int completed = sunxi_udc_write_fifo(ep, req);
++				/* Completion callbacks may queue the next interrupt request
++				 * while ep->halted is temporarily set by done(). Kick it
++				 * once now: there is no pending FIFO packet to trigger IRQ.
++				 */
++				if (completed && !ep->halted && !list_empty(&ep->queue) &&
++				    (ep->bmAttributes & USB_ENDPOINT_XFERTYPE_MASK) == USB_ENDPOINT_XFER_INT) {
++					req = list_first_entry(&ep->queue, struct sunxi_udc_request, queue);
++					sunxi_udc_write_fifo(ep, req);
++				}
+ 			}
+ 		} else {
+ 			if (USBC_Dev_IsReadDataReady(
+@@ -1898,6 +1939,8 @@
+ 	dma_irq = USBC_Readw(USBC_REG_DMA_INTS(dev->sunxi_udc_io->usb_vbase));
+ 
+ 	usb_irq = filtrate_irq_misc(usb_irq);
++	if (usb_irq || (tx_irq & BIT(4)))
++		opi_usb_trace("udc IRQ misc=%x tx=%x rx=%x", usb_irq, tx_irq, rx_irq);
+ 
+ 	if (g_irq_debug) {
+ 		DMSG_INFO("\nirq: %02x,tx_irq=%02x,rx_irq=%02x, dma_irq:%x\n",
+@@ -2168,7 +2211,7 @@
+ 	u32 ts_type   = 0;
+ 	u32 fifo_size = 0;
+ 	u8  double_fifo = 0;
+-	int i = 0;
++	int i = 0, ret = 0;
+ 
+ 	if (_ep == NULL || desc == NULL) {
+ 		DMSG_PANIC("ERR: invalid argment\n");
+@@ -2212,6 +2255,7 @@
+ 	ep->desc = desc;
+ 	ep->halted = 0;
+ 	ep->bEndpointAddress = desc->bEndpointAddress;
++	opi_usb_trace("ep enable addr=%x attributes=%x maxpacket=%u interval=%u speed=%u desc=%*phN", desc->bEndpointAddress, desc->bmAttributes, max, desc->bInterval, dev->gadget.speed, (int)sizeof(*desc), desc);
+ 
+ 	/* ep_type */
+ 	if ((ep->bEndpointAddress) & USB_DIR_IN) { /* tx */
+@@ -2237,6 +2281,7 @@
+ 	default:
+ 		DMSG_PANIC("err: usbd_ep_enable, unknown ep type(%d)\n",
+ 			(desc->bmAttributes & USB_ENDPOINT_XFERTYPE_MASK));
++		ret = -EINVAL;
+ 		goto end;
+ 	}
+ 
+@@ -2262,12 +2307,14 @@
+ 
+ 	if (i >= SW_UDC_ENDPOINTS) {
+ 		DMSG_PANIC("err: usbd_ep_enable, config fifo failed\n");
++		ret = -EINVAL;
+ 		goto end;
+ 	}
+ 
+ 	/* check fifo size */
+ 	if ((_ep->maxpacket & 0x7ff) > fifo_size) {
+ 		DMSG_PANIC("err: usbd_ep_enable, fifo size is too small\n");
++		ret = -EINVAL;
+ 		goto end;
+ 	}
+ 
+@@ -2276,6 +2323,7 @@
+ 		if (((_ep->maxpacket & 0x7ff) * 2) > fifo_size) {
+ 			DMSG_PANIC("err: usbd_ep_enable, it is double fifo, ");
+ 			DMSG_PANIC("but fifo size is too small\n");
++			ret = -EINVAL;
+ 			goto end;
+ 		}
+ 
+@@ -2285,6 +2333,7 @@
+ 
+ 	if (!is_peripheral_active()) {
+ 		DMSG_INFO_UDC("usbd_ep_enable, usb device is not active\n");
++		ret = -ESHUTDOWN;
+ 		goto end;
+ 	}
+ 
+@@ -2308,12 +2357,20 @@
+ 		USBC_Dev_IsoUpdateEnable(g_sunxi_udc_io.usb_bsp_hdle);
+ 
+ 	USBC_INT_EnableEp(g_sunxi_udc_io.usb_bsp_hdle, ep_type, ep->num);
++	opi_usb_trace("ep hw enabled addr=%x type=%u fifo=%u csr=%x", ep->bEndpointAddress, ts_type, fifo_addr, USBC_Readw(USBC_REG_TXCSR(g_sunxi_udc_io.usb_vbase)));
+ 
+ 	USBC_SelectActiveEp(g_sunxi_udc_io.usb_bsp_hdle, old_ep_index);
+ 
+ end:
++	if (ret) {
++		ep->desc = NULL;
++		ep->halted = 1;
++		opi_usb_trace("ep enable failed addr=%x result=%d", desc->bEndpointAddress, ret);
++	}
+ 	spin_unlock_irqrestore(&ep->dev->lock, flags);
+ 
++	if (ret)
++		return ret;
+ 	sunxi_udc_set_halt(_ep, 0);
+ 	return 0;
+ }
+@@ -2323,6 +2380,8 @@
+ 	struct sunxi_udc_ep *ep = NULL;
+ 	u32 old_ep_index = 0;
+ 	unsigned long flags = 0;
++
++	opi_usb_trace("ep disable name=%s", _ep ? _ep->name : "null");
+ 
+ 	if (!_ep) {
+ 		DMSG_PANIC("ERR: invalid argment\n");
+@@ -2483,6 +2542,8 @@
+ 	}
+ 
+ 	list_add_tail(&req->queue, &ep->queue);
++	if ((ep->bmAttributes & USB_ENDPOINT_XFERTYPE_MASK) == USB_ENDPOINT_XFER_INT)
++		opi_usb_trace("int queue ep=%x halted=%u length=%u", ep->bEndpointAddress, ep->halted, _req->length);
+ 
+ 	if (!is_peripheral_active()) {
+ 		DMSG_PANIC("warn: peripheral is active\n");
+--- a/drivers/usb/gadget/composite.c
++++ b/drivers/usb/gadget/composite.c
+@@ -1,3 +1,4 @@
++#include <linux/opi_usb_trace.h>
+ // SPDX-License-Identifier: GPL-2.0+
+ /*
+  * composite.c - infrastructure for Composite USB Gadgets
+@@ -1654,6 +1655,12 @@
+ 	req->length = 0;
+ 	gadget->ep0->driver_data = cdev;
+ 
++	/* Read-only diagnostic window; no interface claim, DHCP or disk needed. */
++	if (ctrl->bRequestType == 0xc0 && ctrl->bRequest == 0x5a && w_index == 0x4f50) {
++		value = opi_usb_trace_read(w_value, req->buf, min_t(unsigned, w_length, USB_COMP_EP0_BUFSIZ));
++		goto check_value;
++	}
++	opi_usb_trace("composite setup type=%02x req=%02x value=%u index=%u len=%u", ctrl->bRequestType, ctrl->bRequest, w_value, w_index, w_length);
+ 	/*
+ 	 * Don't let non-standard requests match any of the cases below
+ 	 * by accident.
+@@ -2020,6 +2027,8 @@
+ 	}
+ 
+ check_value:
++	if (ctrl->bRequest == USB_REQ_GET_DESCRIPTOR && value > 0)
++		opi_usb_trace("descriptor value=%x bytes=%*phN", w_value, min(value, 64), req->buf);
+ 	/* respond with data transfer before status phase? */
+ 	if (value >= 0 && value != USB_GADGET_DELAYED_STATUS) {
+ 		req->length = value;
+--- a/drivers/usb/gadget/function/u_ether.c
++++ b/drivers/usb/gadget/function/u_ether.c
+@@ -1,3 +1,4 @@
++#include <linux/opi_usb_trace.h>
+ // SPDX-License-Identifier: GPL-2.0+
+ /*
+  * u_ether.c -- Ethernet-over-USB link layer utilities for Gadget stack
+@@ -625,6 +626,7 @@
+ 	struct eth_dev	*dev = netdev_priv(net);
+ 	struct gether	*link;
+ 
++	opi_usb_trace("netdev open name=%s carrier=%u", net->name, netif_carrier_ok(net));
+ 	DBG(dev, "%s\n", __func__);
+ 	if (netif_carrier_ok(dev->net))
+ 		eth_start(dev, GFP_KERNEL);
+@@ -643,6 +645,7 @@
+ 	struct eth_dev	*dev = netdev_priv(net);
+ 	unsigned long	flags;
+ 
++	opi_usb_trace("netdev close name=%s carrier=%u", net->name, netif_carrier_ok(net));
+ 	VDBG(dev, "%s\n", __func__);
+ 	netif_stop_queue(net);
+ 
+@@ -1094,6 +1097,7 @@
+ 		}
+ 		spin_unlock(&dev->lock);
+ 
++		opi_usb_trace("gether carrier on running=%u", netif_running(dev->net));
+ 		netif_carrier_on(dev->net);
+ 		if (netif_running(dev->net))
+ 			eth_start(dev, GFP_ATOMIC);
+@@ -1136,6 +1140,7 @@
+ 	DBG(dev, "%s\n", __func__);
+ 
+ 	netif_stop_queue(dev->net);
++	opi_usb_trace("gether carrier off");
+ 	netif_carrier_off(dev->net);
+ 
+ 	/* disable endpoints, forcing (synchronous) completion
+--- a/init/main.c
++++ b/init/main.c
+@@ -1,3 +1,4 @@
++#include <linux/opi_usb_trace.h>
+ // SPDX-License-Identifier: GPL-2.0-only
+ /*
+  *  linux/init/main.c
+@@ -1239,6 +1240,7 @@
+ 				unsigned long action, void *reason)
+ {
+ 	opi_recovery_arm();
++	opi_usb_trace("recovery watchdog reset");
+ 	pr_emerg("OPI USB recovery: watchdog reset, action=%lu reason=%s\n",
+ 		 action, reason ? (char *)reason : "(none)");
+ 	/* Avoid firmware reset/poweroff handlers that may clear the watchdog. */
+@@ -1251,6 +1253,7 @@
+ 			      unsigned long action, void *reason)
+ {
+ 	opi_recovery_arm();
++	opi_usb_trace("recovery watchdog reset");
+ 	pr_emerg("OPI USB recovery: panic watchdog reset armed\n");
+ 	return NOTIFY_DONE;
+ }
+--- /dev/null
++++ b/include/linux/opi_usb_trace.h
+@@ -0,0 +1,8 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _LINUX_OPI_USB_TRACE_H
++#define _LINUX_OPI_USB_TRACE_H
++#include <linux/types.h>
++#include <linux/compiler.h>
++void opi_usb_trace(const char *fmt, ...) __printf(1, 2);
++int opi_usb_trace_read(unsigned int offset, void *buf, unsigned int length);
++#endif
+--- /dev/null
++++ b/kernel/opi_usb_trace.c
+@@ -0,0 +1,96 @@
++// SPDX-License-Identifier: GPL-2.0
++/* Fixed, uncached flight recorder. DT reserves this region before allocation.
++ * No printk, allocation or USB/network dependency in the writer. FEL may read
++ * it after a warm watchdog reset; retention must be checked on real hardware.
++ */
++#include <linux/init.h>
++#include <linux/kernel.h>
++#include <linux/errno.h>
++#include <linux/io.h>
++#include <linux/ktime.h>
++#include <linux/spinlock.h>
++#include <linux/crc32.h>
++#include <linux/opi_usb_trace.h>
++#include <linux/of_address.h>
++#include <linux/ioport.h>
++#define TRACE_BASE 0x4f910000
++#define TRACE_BYTES 0x10000
++#define TRACE_SLOTS 255
++#define TRACE_MAGIC 0x3143525449504fULL /* "OPITRC1\0" */
++struct opi_trace_record {
++	u64 sequence, ns;
++	u32 length, crc;
++	char text[232];
++};
++static void __iomem *trace_ram;
++static DEFINE_RAW_SPINLOCK(trace_lock);
++static u32 trace_next;
++void opi_usb_trace(const char *fmt, ...)
++{
++	struct opi_trace_record record = {};
++	unsigned long flags;
++	void __iomem *slot;
++	va_list ap;
++	if (!trace_ram)
++		return;
++	raw_spin_lock_irqsave(&trace_lock, flags);
++	va_start(ap, fmt);
++	record.length = vscnprintf(record.text, sizeof(record.text), fmt, ap);
++	va_end(ap);
++	record.ns = ktime_get_mono_fast_ns();
++	record.sequence = (u64)trace_next + 1;
++	record.crc = crc32_le(~0U, (u8 *)&record.ns, sizeof(record.ns) + sizeof(record.length));
++	record.crc = crc32_le(record.crc, record.text, record.length) ^ ~0U;
++	slot = trace_ram + 64 + (trace_next % TRACE_SLOTS) * sizeof(record);
++	/* Commit sequence last so readers can reject torn records. */
++	writeq(0, slot);
++	memcpy_toio(slot + 8, (u8 *)&record + 8, sizeof(record) - 8);
++	wmb();
++	writeq(record.sequence, slot);
++	writel(++trace_next, trace_ram + 20);
++	wmb();
++	raw_spin_unlock_irqrestore(&trace_lock, flags);
++}
++int opi_usb_trace_read(unsigned int offset, void *buf, unsigned int length)
++{
++	unsigned long flags;
++	if (!trace_ram)
++		return -ENODEV;
++	if (offset >= TRACE_BYTES || length > TRACE_BYTES - offset)
++		return -EINVAL;
++	raw_spin_lock_irqsave(&trace_lock, flags);
++	memcpy_fromio(buf, trace_ram + offset, length);
++	raw_spin_unlock_irqrestore(&trace_lock, flags);
++	return length;
++}
++static int __init opi_trace_init(void)
++{
++	extern bool opi_boot_diagnostics;
++	struct device_node *node;
++	struct resource resource;
++	bool reserved;
++	BUILD_BUG_ON(sizeof(struct opi_trace_record) != 256);
++	if (!opi_boot_diagnostics)
++		return 0;
++	node = of_find_node_by_path("/reserved-memory/usb-flight@4f910000");
++	if (!node)
++		return 0;
++	reserved = of_device_is_available(node) && of_property_read_bool(node, "no-map") &&
++		!of_address_to_resource(node, 0, &resource) &&
++		resource.start == TRACE_BASE && resource_size(&resource) == TRACE_BYTES;
++	of_node_put(node);
++	if (!reserved)
++		return -EINVAL;
++	trace_ram = ioremap_wc(TRACE_BASE, TRACE_BYTES);
++	if (!trace_ram)
++		return -ENOMEM;
++	memset_io(trace_ram, 0, TRACE_BYTES);
++	writel(1, trace_ram + 8);
++	writel(256, trace_ram + 12);
++	writel(TRACE_SLOTS, trace_ram + 16);
++	wmb();
++	writeq(TRACE_MAGIC, trace_ram);
++	opi_usb_trace("trace init physical=%x bytes=%x", TRACE_BASE, TRACE_BYTES);
++	return 0;
++}
++early_initcall(opi_trace_init);
+--- a/kernel/Makefile
++++ b/kernel/Makefile
+@@ -144,3 +144,5 @@
+ 	$(call cmd,genikh)
+ 
+ clean-files := kheaders_data.tar.xz kheaders.md5
++
++obj-y += opi_usb_trace.o

@@ -69,6 +69,8 @@ source = source.replace('secmon@40000000 {', '''boot-trace@4f900000 {
             no-map;
         };
         secmon@40000000 {''', 1)
+if args.ncm:
+    source = source.replace('boot-trace@4f900000 {', 'usb-flight@4f910000 {\n            reg = <0 0x4f910000 0 0x10000>;\n            no-map;\n        };\n        boot-trace@4f900000 {')
 (TARGET / 'vendor-android-usb.dts').write_text(source)
 subprocess.run([shutil.which('dtc') or str(ROOT / 'build/kernel-out/scripts/dtc/dtc'), '-I', 'dts', '-O', 'dtb',
                 '-o', str(TARGET / 'vendor-android-usb.dtb'), str(TARGET / 'vendor-android-usb.dts')],
@@ -112,6 +114,8 @@ regions = [(0x40000000, 0x80000, 'monitor'),
            (0x4f900000, 0x1000, 'marker'), (0x4fb00000, 0x1000, 'uEnv'),
            (0x4fc00000, len(text) + 72, 'script'),
            (0x4ff00000, len(ramdisk), 'Android initramfs')]
+if args.ncm:
+    regions.append((0x4f910000, 0x10000, 'USB flight recorder'))
 for before, after in zip(sorted(regions), sorted(regions)[1:]):
     if before[0] + before[1] > after[0]:
         raise ValueError('Overlapping RAM regions: ' + before[2] + ', ' + after[2])
@@ -124,6 +128,9 @@ paths = ['prepared/android/arm64/' + name for name in files]
 paths += ['prepared/bootloader/u-boot-watchdog-safe.bin', 'prepared/linux/boot-usb.uEnv']
 manifest = {'files': {n: hashlib.sha256((ROOT / n).read_bytes()).hexdigest() for n in paths},
             'usb_gadget': 'ncm' if args.ncm else 'ecm',
+            'ncm_flight_recorder': {'version': 1, 'physical_address': '0x4f910000', 'bytes': 65536,
+                                    'vendor_request': '0xc0/0x5a index=0x4f50',
+                                    'warm_reset_retention': 'hardware verification pending'} if args.ncm else None,
             'usb_product_id': '0xefeb' if args.ncm else '0xefea',
             'hardware_validation': 'pending',
             'instrumented_nbd_client': args.trace_nbd,

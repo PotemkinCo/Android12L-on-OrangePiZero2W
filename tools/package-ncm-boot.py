@@ -16,6 +16,14 @@ manifest_path = target / 'userspace-manifest.json'
 manifest = json.loads(manifest_path.read_text())
 if manifest.get('usb_gadget') != 'ncm':
     raise ValueError('Refusing to package a non-NCM payload')
+from ncm_boot import validate as validate_ncm_boot
+validate_ncm_boot((target / 'boot-android-usb.txt').read_bytes(),
+                  (target / 'boot-android-usb.scr').read_bytes())
+dtb = str(target / 'vendor-android-usb.dtb')
+node = '/reserved-memory/usb-flight@4f910000'
+if subprocess.check_output(['fdtget', '-t', 'x', dtb, node, 'reg'], text=True).split() != ['0', '4f910000', '0', '10000']:
+    raise ValueError('NCM flight recorder RAM reservation is absent or incorrect')
+subprocess.run(['fdtget', dtb, node, 'no-map'], check=True, stdout=subprocess.DEVNULL)
 abi = json.loads((target / 'ncm-module-abi.json').read_text())
 if not abi['unchanged_disk_modules_compatible']:
     raise ValueError('Baseline disk compatibility was not checked')
@@ -23,7 +31,7 @@ manifest.update(baseline_release='v0.1.0', disk_image_modified=False,
                 build_commit=os.environ.get('GITHUB_SHA', subprocess.check_output(
                     ['git', 'rev-parse', 'HEAD'], text=True).strip()),
                 github_run_id=os.environ.get('GITHUB_RUN_ID'),
-                hardware_validation='pending: macOS AppleUserNCM and Linux cdc_ncm',
+                hardware_validation='pending: macOS AppleUSBNCMControl/AppleUSBNCMData and Linux cdc_ncm',
                 source_patches={p: hashlib.sha256(Path(p).read_bytes()).hexdigest()
                                 for p in ['src/kernel.patch', 'src/kernel-ncm.patch']})
 extra = ['prepared/android/arm64/ncm-module-abi.json',
