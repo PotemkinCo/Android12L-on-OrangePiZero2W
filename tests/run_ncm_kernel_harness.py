@@ -158,7 +158,7 @@ int main(void) {
 def check_fifo_layout():
     """Preprocess the actual vendor layout for H616 and an 8 KiB SoC in CI."""
     header = (SOURCE / 'drivers/usb/sunxi_usb/include/sunxi_udc.h').read_text()
-    layout = header[header.index('static const char ep0name'):header.index('/*\n * ep_fifo_in')]
+    layout = header[re.search(r'static const char\s+ep0name', header).start():header.index('/*\n * ep_fifo_in')]
     with tempfile.TemporaryDirectory(prefix='opi-fifo-layout-') as directory:
         path = Path(directory) / 'layout.c'
         path.write_text(layout)
