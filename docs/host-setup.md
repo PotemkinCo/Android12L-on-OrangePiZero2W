@@ -10,7 +10,7 @@ archive and other host architectures retain the source-build instructions below.
 
 ```sh
 sudo apt-get update
-sudo apt-get install python3 gcc make pkg-config libusb-1.0-0-dev zlib1g-dev libfdt-dev adb perl
+sudo apt-get install python3 adb
 printf '%s\n' 'SUBSYSTEM=="usb", ATTR{idVendor}=="1f3a", MODE="0660", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/70-orangepi-usb.rules
 sudo udevadm control --reload-rules
 ```
@@ -18,6 +18,9 @@ sudo udevadm control --reload-rules
 Reconnect USB after installing that rule. It grants the active local desktop
 session USB access. Headless sessions may need an administrator to grant device
 access separately; do not run the Android disk server as root to work around it.
+For source builds with the older v0.1.0 archive, also install `gcc make
+pkg-config libusb-1.0-0-dev zlib1g-dev libfdt-dev perl` and run its native build
+helpers.
 
 ## macOS
 

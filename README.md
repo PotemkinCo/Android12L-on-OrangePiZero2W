@@ -143,7 +143,8 @@ hardened daily-use image. Bluetooth is disabled in this profile.
 [Actual Android screenshot](docs/android-home.png) · [Hardware results](docs/hardware-validation.json).
 
 See [tested scope and limitations](docs/validation.md). Other board/RAM variants
-and actual macOS execution are not verified. No Wi-Fi boot or standalone boot:
+remain unverified. macOS NCM boot/traffic/stop results are recorded below;
+macOS ECM remains unsupported. No Wi-Fi boot or standalone boot:
 the computer supplies the disk throughout the session.
 
 Original project code uses [Apache-2.0](LICENSE), except where file headers say
