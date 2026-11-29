@@ -651,22 +651,22 @@
  // SPDX-License-Identifier: GPL-2.0-only
  /*
   *  linux/init/main.c
-@@ -1238,6 +1239,7 @@
- static int opi_recovery_restart(struct notifier_block *nb,
+@@ -1239,6 +1240,7 @@
  				unsigned long action, void *reason)
  {
-+	opi_usb_trace("recovery watchdog reset");
  	opi_recovery_arm();
++	opi_usb_trace("recovery watchdog reset");
  	pr_emerg("OPI USB recovery: watchdog reset, action=%lu reason=%s\n",
  		 action, reason ? (char *)reason : "(none)");
-@@ -1250,6 +1252,7 @@
- static int opi_recovery_panic(struct notifier_block *nb,
+ 	/* Avoid firmware reset/poweroff handlers that may clear the watchdog. */
+@@ -1251,6 +1253,7 @@
  			      unsigned long action, void *reason)
  {
-+	opi_usb_trace("recovery watchdog reset");
  	opi_recovery_arm();
++	opi_usb_trace("recovery watchdog reset");
  	pr_emerg("OPI USB recovery: panic watchdog reset armed\n");
  	return NOTIFY_DONE;
+ }
 --- /dev/null
 +++ b/include/linux/opi_usb_trace.h
 @@ -0,0 +1,8 @@

@@ -27,7 +27,7 @@ if args.ncm:
     dma_modes = re.findall(r'#define\s+is_udc_support_dma\(\)\s+(\d+)', dma_header)
     if not dma_modes or set(dma_modes) != {'0'}:
         raise ValueError('NCM requires the existing sunxi PIO workaround')
-    required.append('USB_F_NCM')
+    required.extend(['USB_F_NCM', 'OF_RESERVED_MEM', 'CRC32'])
     if 'CONFIG_USB_ETH=y\n' in config:
         raise ValueError('NCM must be the only Ethernet gadget')
 if not args.usbnet:

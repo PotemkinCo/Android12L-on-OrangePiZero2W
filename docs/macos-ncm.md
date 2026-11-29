@@ -145,8 +145,8 @@ python3 tools/read-ncm-trace.py --fel --initialize-ram --output logs/ncm-recover
 This executes the existing RAM-only SPL with an upload watchdog, then reads the
 fixed region. It neither boots Android nor writes SPI. DRAM retention across a
 watchdog reset and SPL training is hardware-dependent and remains unverified.
-Missing magic/bad geometry/CRC failures are not treated as a successful retained
-capture. A cold power loss can erase the recorder. If SPL has already initialized
+Missing magic, bad geometry or no complete CRC-valid records cause capture
+failure; individual torn/corrupt records are excluded and counted. A cold power loss can erase the recorder. If SPL has already initialized
 RAM in the same FEL session, omit --initialize-ram. An existing raw dump can be
 checked without USB using --input logs/ncm-recovered-trace.bin.
 

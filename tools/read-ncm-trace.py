@@ -88,6 +88,8 @@ def main():
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.with_suffix('.bin').write_bytes(raw)
     result = decode(raw)
+    if not result['records']:
+        raise ValueError('No complete CRC-valid trace records; raw dump saved for diagnosis')
     if descriptors:
         args.output.with_suffix('.descriptors.bin').write_bytes(descriptors)
         result['configuration_descriptor_hex'] = descriptors.hex()
