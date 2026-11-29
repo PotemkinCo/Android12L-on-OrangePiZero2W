@@ -88,7 +88,8 @@ jobs:
                                       at, typ, sect, desc, value = struct.unpack_from('<IBBHQ', blob, symoff + j * 16)
                                       if at >= strsize:
                                           continue
-                                      symbol = blob[stroff + at:stroff + strsize].split(b'\0')[0].decode(errors='replace')
+                                      end = blob.find(b'\0', stroff + at, stroff + strsize)
+                                      symbol = blob[stroff + at:end].decode(errors='replace')
                                       if any(k in symbol.lower() for k in ['notification', 'interrupt', 'readcomplete', 'linkstatus', 'ncmcontrol']):
                                           print('SYMBOL', hex(value), symbol)
                               if code == 0x19:
