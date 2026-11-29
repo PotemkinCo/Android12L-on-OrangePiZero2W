@@ -1,0 +1,51 @@
+--- a/drivers/usb/gadget/function/f_ncm.c
++++ b/drivers/usb/gadget/function/f_ncm.c
+@@ -599,6 +599,9 @@
+ 	 */
+ 	spin_unlock(&ncm->lock);
+ 	status = usb_ep_queue(ncm->notify, req, GFP_ATOMIC);
++	pr_info("opi_ncm: notify ep=%s type=%02x value=%u queue=%d\n",
++		ncm->notify->name, event->bNotificationType,
++		le16_to_cpu(event->wValue), status);
+ 	spin_lock(&ncm->lock);
+ 	if (status < 0) {
+ 		atomic_dec(&ncm->notify_count);
+@@ -632,6 +635,8 @@
+ 	struct usb_cdc_notification	*event = req->buf;
+ 
+ 	spin_lock(&ncm->lock);
++	pr_info("opi_ncm: notify completion type=%02x status=%d actual=%u\n",
++		event->bNotificationType, req->status, req->actual);
+ 	switch (req->status) {
+ 	case 0:
+ 		VDBG(cdev, "Notification %02x sent\n",
+@@ -867,7 +872,9 @@
+ {
+ 	struct f_ncm		*ncm = func_to_ncm(f);
+ 	struct usb_composite_dev *cdev = f->config->cdev;
+-
++	int status;
++
++	pr_info("opi_ncm: set_alt intf=%u alt=%u\n", intf, alt);
+ 	/* Control interface has only altsetting 0 */
+ 	if (intf == ncm->ctrl_id) {
+ 		if (alt != 0)
+@@ -881,7 +888,9 @@
+ 			if (config_ep_by_speed(cdev->gadget, f, ncm->notify))
+ 				goto fail;
+ 		}
+-		usb_ep_enable(ncm->notify);
++		status = usb_ep_enable(ncm->notify);
++		if (status)
++			return status;
+ 
+ 	/* Data interface has two altsettings, 0 and 1 */
+ 	} else if (intf == ncm->data_id) {
+@@ -1395,6 +1404,7 @@
+ 	DBG(ncm->port.func.config->cdev, "%s\n", __func__);
+ 
+ 	spin_lock(&ncm->lock);
++	pr_info("opi_ncm: interface open\n");
+ 	ncm->is_open = true;
+ 	ncm_notify(ncm);
+ 	spin_unlock(&ncm->lock);

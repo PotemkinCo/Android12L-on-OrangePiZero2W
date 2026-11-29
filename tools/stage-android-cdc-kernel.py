@@ -10,14 +10,21 @@ import struct
 ROOT = Path(__file__).resolve().parent.parent
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--usbnet', action='store_true', help='stage the Ethernet-only kernel')
+parser.add_argument('--ncm', action='store_true', help='stage NCM using the portable usbnet payload paths')
 args = parser.parse_args()
+if args.ncm:
+    args.usbnet = True
 profile = 'usbnet' if args.usbnet else 'cdc'
 OUT = ROOT / 'build' / ('android-kernel-' + profile + '-out')
 TARGET = ROOT / 'prepared/android/arm64'
 image = (OUT / 'arch/arm64/boot/Image').read_bytes()
 config = (OUT / '.config').read_text()
-required = ['USB_ETH' if args.usbnet else 'USB_CDC_COMPOSITE', 'USB_SUNXI_HCI',
+required = ['USB_G_NCM' if args.ncm else 'USB_ETH' if args.usbnet else 'USB_CDC_COMPOSITE', 'USB_SUNXI_HCI',
             'USB_SUNXI_USB_MANAGER', 'CFI_CLANG']
+if args.ncm:
+    required.append('USB_F_NCM')
+    if 'CONFIG_USB_ETH=y\n' in config:
+        raise ValueError('NCM must be the only Ethernet gadget')
 if not args.usbnet:
     required.append('U_SERIAL_CONSOLE')
 for name in required:
@@ -37,7 +44,7 @@ stubs = [value for name, value in symbols.items() if name.endswith('.cfi_jt')]
 if not stubs or not pointers or any(not symbols['_text'] <= value < symbols['_etext']
                                     for value in stubs + list(pointers)):
     raise ValueError('CFI stubs or initcall pointers outside permanent text')
-patch_sha256 = hashlib.sha256((TARGET.parent / 'patches/usb-boot-kernel.patch').read_bytes()).hexdigest()
+patch_sha256 = hashlib.sha256((ROOT / 'src/kernel.patch').read_bytes()).hexdigest()
 
 
 def copy_if_changed(source, destination):
